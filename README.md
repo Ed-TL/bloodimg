@@ -1,7 +1,6 @@
 # <img src="linux/bloodimg.png" width="32" alt=""> bloodimg
 
-A fast and simple image viewer for Linux and Windows, written in [Blood](https://github.com/anomalyco/blood). It's a port of
-an earlier viewer, vkimg.
+A fast and simple image viewer for Linux and Windows, written in [Blood](https://github.com/anomalyco/blood).
 
 ![bloodimg showing an image, with its menus in Finnish](docs/screenshot.png)
 
