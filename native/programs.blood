@@ -1,0 +1,46 @@
+/// Other programs, the trash, and how workers wake the window.
+namespace native
+
+pub shareable extern service Programs {
+    /// Starts a program that goes on by itself. 0 if it started, or else the system's number for what's wrong.
+    fn start(@ptr program: [u8], @ptr argument: [u8]) -> i32 = "native_start"
+    /// Moves a file to the Recycle Bin of Windows. 0 if it's there now, -1 if the user said no, or else what's wrong.
+    fn recycle(@ptr path: [u16]) -> i32 = "native_recycle"
+}
+
+/// Any thread can ring the bell, and the window wakes up from it.
+pub shareable extern service Bell {
+    /// The file that can be read once it has rung, or less than 0 if the system has none for that.
+    fn open() -> i32 = "native_bell_open"
+    fn ring() = "native_bell_ring"
+    /// Makes it ready for the next time.
+    fn hush() = "native_bell_hush"
+}
+
+/// What came of moving a file to the trash.
+@derive(Eq, Show)
+pub enum Trashed {
+    Done
+    /// The user didn't want to after all.
+    Kept
+    /// `why` is what the system says, if it says anything.
+    Failed { why: str }
+}
+
+/// Starts a program with one argument. False if there's no such program.
+pub fn start_program(program: str, argument: str) -> bool needs { Programs } { Programs.start("$program\0", "$argument\0") == 0 }
+
+/// Moves a file to the trash, from where the user can bring it back. It's never deleted instead. Waits until it's done.
+pub fn move_to_trash(path: str) -> Trashed needs { Programs, std.sys.Process } {
+    if std.os.target() is .Windows {
+        return match Programs.recycle(std.sys.utf8_to_utf16_nul(path)) { 0 => .Done, -1 => .Kept, n => .Failed { why: "$n" } }
+    }
+    // `gio` comes with GLib, which the usual desktops have.
+    let cmd = std.sys.command("gio")
+    for part in ["trash", "--", path.clone()] { std.sys.arg(mut cmd, part) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => return .Failed { why: "" } }
+    if out.status is .Code { code: 0 } { return .Done }
+    // It writes "gio: <address>: <reason>".
+    let why = out.stderr.trim().split(": ")
+    .Failed { why: if why.is_empty() { "" } else { why[why.len() - 1u64].clone() } }
+}

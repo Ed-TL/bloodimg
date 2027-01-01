@@ -1,0 +1,100 @@
+/// Pixels, and the image files that they come from and go to.
+namespace pic
+
+/// The most pixels that an image can have. Blood's decoders take no more.
+pub const MAX_PIXELS: u64 = image.MAX_RASTER_PIXELS
+/// How large a whole image file may be.
+pub const MAX_FILE_BYTES: u64 = 1_073_741_824u64
+
+/// `w` by `h` pixels as R, G, B, A bytes, the top row first. `solid` if nothing shows through any of them.
+pub struct Picture { w: u64, h: u64, px: Vec<u8>, solid: bool }
+
+/// Why a file can't be used, in words for the user.
+@derive(Eq, Show)
+pub struct BadFile { why: str }
+
+/// The kinds of files that a picture can be saved as.
+@derive(Copy, Eq, Show)
+pub enum Kind { Png, Jpeg, Bmp }
+
+/// The names of files that are images, in lower case.
+pub const EXTENSIONS: [str; 6] = ["png", "jpg", "jpeg", "gif", "bmp", "webp"]
+
+/// Whether a file is an image, as far as its name tells.
+pub fn is_image(name: str) -> bool {
+    let ext = extension(name)
+    for e in EXTENSIONS { if e == ext { return true } }
+    false
+}
+
+/// What a file with this name is saved as. Nothing if it's not one of those.
+pub fn Kind.of(name: str) -> Option<Kind> {
+    match extension(name) {
+        "png" => .Some(.Png)
+        "jpg" | "jpeg" => .Some(.Jpeg)
+        "bmp" => .Some(.Bmp)
+        _ => .None
+    }
+}
+
+priv fn limits(bytes: [u8]) -> image.Caps {
+    // A PNG file can come in any number of pieces.
+    image.Caps { max_pixels: MAX_PIXELS, max_chunks: std.num.max(image.DEFAULT_MAX_CHUNKS, bytes.len / 12u64) }
+}
+
+priv fn trouble(e: image.Error) -> BadFile {
+    match e {
+        .PixelLimit { .. } => BadFile { why: "The image is too large." }
+        .Unsupported => BadFile { why: "This kind of image isn't supported." }
+        .Malformed => BadFile { why: "The image file is damaged, or not an image." }
+    }
+}
+
+/// Reads an image file, and turns it the way the camera was held.
+pub fn Picture.from_file(bytes: [u8]) -> Picture needs { std.tasks.Tasks } fails { BadFile } {
+    let caps = limits(bytes)
+    let head = try { image.inspect(bytes, caps)? } catch { e => fail trouble(e) }
+    let read = try { image.decode(bytes, caps)? } catch { e => fail trouble(e) }
+    Picture.from_image(move read, head).turned(camera_turn(bytes))
+}
+
+/// The same with about as many pixels as needed for `side` by `side`, if the file can be read faster that way. Never fewer
+/// than twice that, as what's left is scaled down better here.
+pub fn Picture.from_file_small(bytes: [u8], side: u64) -> Picture needs { std.tasks.Tasks } fails { BadFile } {
+    let caps = limits(bytes)
+    let head = try { image.inspect(bytes, caps)? } catch { e => fail trouble(e) }
+    let eighths: u32 = 8
+    if head.format == .Jpeg {
+        let long = std.num.max(head.w, head.h).to_u64()
+        while eighths > 1u32 && long * (eighths / 2u32).to_u64() / 8u64 >= side * 2u64 { eighths = eighths / 2u32 }
+    }
+    let read = try { if eighths < 8u32 { image.jpeg_decode(bytes, caps, eighths)? } else { image.decode(bytes, caps)? } } catch { e => fail trouble(e) }
+    Picture.from_image(move read, head).turned(camera_turn(bytes))
+}
+
+priv fn Picture.from_image(move m: image.Image, head: image.Header) -> Picture {
+    let solid = !head.has_alpha || is_solid(m.pixels)
+    Picture { w: m.w.to_u64(), h: m.h.to_u64(), px: move m.pixels, solid }
+}
+
+fn is_solid(px: [u8]) -> bool {
+    let i: u64 = 3
+    while i < px.len {
+        if px[i] != 255u8 { return false }
+        i += 4u64
+    }
+    true
+}
+
+/// The picture as a file. `quality` is from 1 to 100, and only counts for JPEG, which has white where others are clear.
+pub fn Picture.to_file(move p: Picture, kind: Kind, quality: u32) -> Vec<u8> fails { BadFile } {
+    let solid = p.solid
+    let m = image.Image { w: p.w.to_u32(), h: p.h.to_u32(), pixels: move p.px }
+    try {
+        match kind {
+            .Png => image.png_encode(m)?
+            .Bmp => image.bmp_encode(m)?
+            .Jpeg => if solid { image.jpeg_encode(m, quality)? } else { image.jpeg_encode(image.flatten_rgba(m, 0x00ff_ffffu32)?, quality)? }
+        }
+    } catch { _ => fail BadFile { why: "The image could not be written in this format." } }
+}

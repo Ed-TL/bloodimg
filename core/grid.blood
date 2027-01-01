@@ -1,0 +1,93 @@
+/// The layout of the folder view: cells in rows that scroll.
+namespace pic
+
+/// A cell, in points. Its picture is at most `CELL_PICTURE` wide and high, with the name below it.
+pub const CELL_W: f64 = 176.0
+pub const CELL_H: f64 = 204.0
+pub const CELL_PICTURE: f64 = 160.0
+/// The room around all of the cells. The scroll bar has more at the right.
+pub const GRID_PAD: f64 = 8.0
+pub const GRID_BAR: f64 = 14.0
+priv const EASE_RATE_GRID: f64 = 22.0
+
+/// The size of the area, how many cells there are, how far down it's scrolled and where that's easing to.
+@derive(Copy, Eq, Show)
+pub struct Grid { w: f64 = 0.0, h: f64 = 0.0, count: u64 = 0, at: f64 = 0.0, to: f64 = 0.0 }
+
+pub fn Grid.columns(g: Grid) -> u64 { std.num.max(((g.w - GRID_PAD - GRID_BAR) / CELL_W).floor(), 1.0f64).to_u64() }
+pub fn Grid.rows(g: Grid) -> u64 { (g.count + g.columns() - 1u64) / g.columns() }
+
+/// How much room each column gets, so that they fill the area.
+pub fn Grid.column_w(g: Grid) -> f64 { std.num.max(g.w - GRID_PAD - GRID_BAR, CELL_W) / g.columns().to_f64() }
+
+/// How high all of it is, and how far down it scrolls.
+pub fn Grid.tall(g: Grid) -> f64 { g.rows().to_f64() * CELL_H + 2.0 * GRID_PAD }
+pub fn Grid.most(g: Grid) -> f64 { std.num.max(g.tall() - g.h, 0.0f64) }
+
+/// How many whole rows are in view at once.
+pub fn Grid.page(g: Grid) -> u64 { std.num.max((g.h / CELL_H).floor(), 1.0f64).to_u64() }
+
+pub fn Grid.moving(g: Grid) -> bool { g.at != g.to }
+
+/// Gives it another size or number of cells. The cell `keep` stays in view if it was.
+pub fn Grid.resize(mut g: Grid, w: f64, h: f64, count: u64, keep: Option<u64>) {
+    if g.w == w && g.h == h && g.count == count { return }
+    let (was, seen) = (g, if keep is .Some(i) { g.is_seen(i) } else { false })
+    g = Grid { w, h, count, at: was.at, to: was.to }
+    // The row at the top stays there even if it holds other cells now.
+    if was.columns() != g.columns() { g.to = row_top(was.first_row() * was.columns() / g.columns()) }
+    g.to = std.num.clamp(g.to, 0.0f64, g.most())
+    if seen && keep is .Some(i) { g.reveal(i) }
+    g.at = g.to
+}
+
+priv fn row_top(row: u64) -> f64 { if row == 0u64 { 0.0 } else { GRID_PAD + row.to_f64() * CELL_H } }
+priv fn Grid.first_row(g: Grid) -> u64 { (std.num.max(g.to - GRID_PAD, 0.0f64) / CELL_H).to_u64() }
+priv fn Grid.is_seen(g: Grid, i: u64) -> bool {
+    let top = GRID_PAD + (i / g.columns()).to_f64() * CELL_H
+    i < g.count && top + CELL_H > g.to && top < g.to + g.h
+}
+
+/// Scrolls to a place, or as near as it gets.
+pub fn Grid.scroll_to(mut g: Grid, to: f64) { g.to = std.num.clamp(to, 0.0f64, g.most()) }
+
+/// Scrolls as little as it takes to have the whole cell in view.
+pub fn Grid.reveal(mut g: Grid, i: u64) {
+    if i >= g.count { return }
+    let top = (i / g.columns()).to_f64() * CELL_H
+    if top < g.to { g.scroll_to(top) } else if top + CELL_H + 2.0 * GRID_PAD > g.to + g.h { g.scroll_to(top + CELL_H + 2.0 * GRID_PAD - g.h) }
+}
+
+pub fn Grid.advance(mut g: Grid, seconds: f64) {
+    if !g.moving() || !(seconds > 0.0) { return }
+    g.at += (g.to - g.at) * (1.0 - (-EASE_RATE_GRID * seconds).exp())
+    if (g.to - g.at).abs() <= 0.5 { g.at = g.to }
+}
+
+/// The cell at a place in the area.
+pub fn Grid.cell_at(g: Grid, x: f64, y: f64) -> Option<u64> {
+    if x < GRID_PAD || x >= g.w - GRID_BAR || y < 0.0 || y >= g.h { return .None }
+    let down = y + g.at - GRID_PAD
+    if down < 0.0 { return .None }
+    let column = ((x - GRID_PAD) / g.column_w()).to_u64()
+    let i = (down / CELL_H).to_u64() * g.columns() + column
+    if column < g.columns() && i < g.count { .Some(i) } else { .None }
+}
+
+/// The rows that are in view while it's scrolled to `top`, from the first one to the one after the last.
+pub fn Grid.rows_at(g: Grid, top: f64) -> (u64, u64) {
+    let first = (std.num.max(top - GRID_PAD, 0.0f64) / CELL_H).to_u64()
+    let end = (std.num.max(top + g.h - GRID_PAD, 0.0f64) / CELL_H).ceil().to_u64()
+    (std.num.min(first, g.rows()), std.num.min(end, g.rows()))
+}
+
+/// The cells whose pictures are wanted, in order: the ones in view, a screen below them, and one above.
+pub fn Grid.wanted(g: Grid) -> Vec<u64> {
+    let (first, end) = g.rows_at(g.to)
+    let page = g.page() + 1u64
+    let out: Vec<u64> = []
+    for (a, b) in [(first, end), (end, std.num.min(end + page, g.rows())), (if first > page { first - page } else { 0u64 }, first)] {
+        for i in a * g.columns()..std.num.min(b * g.columns(), g.count) { out.push(i) }
+    }
+    out
+}

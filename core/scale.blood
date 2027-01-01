@@ -1,0 +1,415 @@
+/// Drawing a picture larger or smaller, on all cores.
+namespace pic
+
+/// Which pixels make each pixel of the result along one side, and how much of each. `n` of them are next to each other from
+/// `from` on, and their parts make `WHOLE` together.
+struct Mix { from: Vec<u32>, part: Vec<u32>, n: u64 }
+
+priv const WHOLE: u32 = 16384u32
+priv const WHOLE_BITS: u32 = 14u32
+/// Added before the last bits go, so that they round.
+priv const HALF: u32 = 8192u32
+
+/// How a pixel of the result gets its colour: from one pixel, from the two nearest, or from all that it covers.
+@derive(Copy, Eq, Show)
+enum Way { One, Near, Cover }
+
+/// `count` pixels, of which the first starts at the place `first` of the picture and each is `step` long there. The picture
+/// has `size` pixels on this side, but the last of them can stand for less than a whole one: it ends at `end`.
+fn Mix.new(count: u64, first: f64, step: f64, size: u64, end: f64, way: Way) -> Mix {
+    let n = match way {
+        .One => 1u64
+        .Near => 2u64
+        .Cover => step.ceil().to_u64() + 1u64
+    }
+    n = std.num.min(n, size)
+    let m = Mix { from: Vec.with_capacity<u32>(count), part: Vec.with_capacity<u32>(count * n), n }
+    let last = (size - n).to_f64()
+    for i in 0u64..count {
+        let at = first + i.to_f64() * step
+        if way == .One {
+            m.from.push(std.num.clamp((at + step * 0.5).floor(), 0.0f64, last).to_u32())
+            m.part.push(WHOLE)
+            continue
+        }
+        // Around the middle of two pixels, those two have equal parts.
+        let (a, b) = if way == .Near { let mid = std.num.clamp(at + step * 0.5, 0.5f64, std.num.max(end - 0.5, 0.5f64)); (mid - 0.5, mid + 0.5) } else { (std.num.clamp(at, 0.0f64, end), std.num.clamp(at + step, 0.0f64, end)) }
+        let from = std.num.clamp(a.floor(), 0.0f64, last)
+        m.from.push(from.to_u32())
+        let all = b - a
+        // Each part is the difference of two rounded sums, so the rounding never adds up, however many there are.
+        let (sum, done) = (0.0f64, 0u32)
+        for k in 0u64..n {
+            let lo = from + k.to_f64()
+            let covered = std.num.max(std.num.min(b, lo + 1.0) - std.num.max(a, lo), 0.0f64)
+            sum += covered
+            let upto = if all > 0.0 && k + 1u64 < n { std.num.min((sum / all * WHOLE.to_f64()).round().to_u32(), WHOLE) } else { WHOLE }
+            m.part.push(upto - done)
+            done = upto
+        }
+    }
+    m
+}
+
+/// The squares that show through clear places: their side in pixels, and their light. They stay where they are as the picture
+/// moves, so `x` and `y` tell where the drawn part starts.
+@derive(Copy, Eq, Show)
+pub struct Squares { side: u64, dark: u32, light: u32, x: u64, y: u64 }
+
+/// Mixes the pixels of `p`. The result is as large as `across` and `down` say, and with `squares` nothing shows through it.
+fn scaled(p: Picture, across: Mix, down: Mix, t: Tone, squares: Option<Squares>) -> Vec<u8> needs { std.tasks.Tasks } {
+    let w = across.from.len()
+    let h = down.from.len()
+    let out = Vec.filled<u8>(w * h * 4u64, 255u8)
+    if w == 0u64 || h == 0u64 { return out }
+    let rows = std.num.max(h / (std.tasks.Tasks.width() * 3u64), 4u64)
+    std.tasks.par_for_chunks_mut(mut out, rows * w * 4u64) { part, mut px =>
+        if across.n == 1u64 && down.n == 1u64 { pick_rows(p, across, down, t, squares, part * rows, mut px) } else { mix_rows(p, across, down, t, squares, part * rows, mut px) }
+    }
+    out
+}
+
+/// Rows whose pixels each are one pixel of the picture.
+@overflow(wrap)
+priv fn pick_rows(p: Picture, across: Mix, down: Mix, t: Tone, squares: Option<Squares>, first: u64, mut px: [u8]) {
+    let w = across.from.len()
+    let from: [u32] = across.from
+    let direct: [u8] = t.direct
+    let plain = t.colors.is_none()
+    let line = w * 4u64
+    for y in 0u64..px.len / line {
+        let sy = down.from[first + y].to_u64()
+        // One pixel of a picture that's shown large is many rows high.
+        if p.solid && y > 0u64 && down.from[first + y - 1u64].to_u64() == sy {
+            std.slice.copy_within(mut px, y * line, (y - 1u64) * line, line)
+            continue
+        }
+        let src = p.px[sy * p.w * 4u64..(sy + 1u64) * p.w * 4u64]
+        for x in 0u64..w {
+            let c = std.bytes.load_u32_le(src, from[x].to_u64() * 4u64)
+            if !plain {
+                let (r, g, b) = (c & 255u32, (c >> 8u32) & 255u32, (c >> 16u32) & 255u32)
+                if t.colors.grey {
+                    let l = grey_of(t.changed[(t.light[r.to_u64()] >> 2u32).to_u64()], t.changed[(t.light[g.to_u64()] >> 2u32).to_u64()], t.changed[(t.light[b.to_u64()] >> 2u32).to_u64()])
+                    c = (c & 0xff00_0000u32) | t.byte[(l >> 2u32).to_u64()].to_u32() * 0x01_0101u32
+                } else {
+                    c = (c & 0xff00_0000u32) | direct[r.to_u64()].to_u32() | (direct[g.to_u64()].to_u32() << 8u32) | (direct[b.to_u64()].to_u32() << 16u32)
+                }
+            }
+            std.bytes.store_u32_le_slice(mut px, y * line + x * 4u64, c)
+        }
+        if !p.solid && squares is .Some(s) { lay_on_squares(mut px[y * line..(y + 1u64) * line], t, s, first + y) }
+    }
+}
+
+/// Puts the squares behind a finished row.
+@overflow(wrap)
+priv fn lay_on_squares(mut dst: [u8], t: Tone, s: Squares, y: u64) {
+    for x in 0u64..dst.len / 4u64 {
+        let i = x * 4u64
+        let a = dst[i + 3u64].to_u32()
+        if a == 255u32 { continue }
+        let back = s.at(x, y)
+        for k in i..i + 3u64 { dst[k] = t.byte[((t.light[dst[k].to_u64()] * a + back * (255u32 - a)) / 1020u32).to_u64()] }
+        dst[i + 3u64] = 255u8
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn Squares.at(s: Squares, x: u64, y: u64) -> u32 { if (((s.x + x) / s.side) ^ ((s.y + y) / s.side)) & 1u64 == 0u64 { s.dark } else { s.light } }
+
+/// Rows that are mixed from several pixels. First the rows of the picture are mixed across, and then those with each other.
+priv fn mix_rows(p: Picture, across: Mix, down: Mix, t: Tone, squares: Option<Squares>, first: u64, mut px: [u8]) {
+    let w = across.from.len()
+    let n = down.n
+    let deep = if p.solid { 3u64 } else { 4u64 }
+    // The rows that are mixed across already. The row `y` of the picture is in the place `y % n`.
+    let lines = Vec.filled<u32>(n * w * deep, 0u32)
+    let have = Vec.filled<u64>(n, std.u64.MAX)
+    let sums = Vec.filled<u32>(w * deep, 0u32)
+    let line = w * 4u64
+    for y in 0u64..px.len / line {
+        let from = down.from[first + y].to_u64()
+        let fresh = true
+        for k in 0u64..n {
+            let part = down.part[(first + y) * n + k]
+            if part == 0u32 { continue }
+            let sy = from + k
+            let slot = sy % n
+            let src = p.px[sy * p.w * 4u64..(sy + 1u64) * p.w * 4u64]
+            if have[slot] != sy {
+                let to = lines.slice_mut(slot * w * deep, (slot + 1u64) * w * deep)
+                if p.solid { across_solid(src, across, t.light, mut to) } else { across_clear(src, across, t.light, mut to) }
+                have[slot] = sy
+            }
+            add_line(lines[slot * w * deep..(slot + 1u64) * w * deep], part, fresh, mut sums)
+            fresh = false
+        }
+        if p.solid { finish_solid(sums, t, mut px[y * line..(y + 1u64) * line]) } else { finish_clear(sums, t, squares, first + y, mut px[y * line..(y + 1u64) * line]) }
+    }
+}
+
+@overflow(wrap)
+priv fn add_line(line: [u32], part: u32, fresh: bool, mut sums: [u32]) {
+    let all = std.num.min(line.len, sums.len)
+    if fresh { for i in 0u64..all { sums[i] = line[i] * part } } else { for i in 0u64..all { sums[i] = sums[i] + line[i] * part } }
+}
+
+/// Mixes one row of a picture that nothing shows through.
+@overflow(wrap)
+priv fn across_solid(src: [u8], m: Mix, light: [u32], mut to: [u32]) {
+    let n = m.n
+    let from: [u32] = m.from
+    let part: [u32] = m.part
+    for x in 0u64..from.len {
+        let at = from[x].to_u64() * 4u64
+        let (r, g, b) = (0u32, 0u32, 0u32)
+        for k in x * n..x * n + n {
+            let c = std.bytes.load_u32_le(src, at)
+            let w = part[k]
+            r += light[(c & 255u32).to_u64()] * w
+            g += light[((c >> 8u32) & 255u32).to_u64()] * w
+            b += light[((c >> 16u32) & 255u32).to_u64()] * w
+            at += 4u64
+        }
+        let i = x * 3u64
+        to[i] = (r + HALF) >> WHOLE_BITS
+        to[i + 1u64] = (g + HALF) >> WHOLE_BITS
+        to[i + 2u64] = (b + HALF) >> WHOLE_BITS
+    }
+}
+
+/// The same where pixels can be clear. Those count as much as they're seen.
+@overflow(wrap)
+priv fn across_clear(src: [u8], m: Mix, light: [u32], mut to: [u32]) {
+    let n = m.n
+    let from: [u32] = m.from
+    let part: [u32] = m.part
+    for x in 0u64..from.len {
+        let at = from[x].to_u64() * 4u64
+        let (r, g, b, a) = (0u32, 0u32, 0u32, 0u32)
+        for k in x * n..x * n + n {
+            let c = std.bytes.load_u32_le(src, at)
+            let w = part[k]
+            let seen = (c >> 24u32) * 257u32
+            r += ((light[(c & 255u32).to_u64()] * seen) / FULL) * w
+            g += ((light[((c >> 8u32) & 255u32).to_u64()] * seen) / FULL) * w
+            b += ((light[((c >> 16u32) & 255u32).to_u64()] * seen) / FULL) * w
+            a += seen * w
+            at += 4u64
+        }
+        let i = x * 4u64
+        to[i] = (r + HALF) >> WHOLE_BITS
+        to[i + 1u64] = (g + HALF) >> WHOLE_BITS
+        to[i + 2u64] = (b + HALF) >> WHOLE_BITS
+        to[i + 3u64] = (a + HALF) >> WHOLE_BITS
+    }
+}
+
+priv const TO_STEP: u32 = 16u32
+
+@overflow(wrap)
+priv fn finish_solid(sums: [u32], t: Tone, mut dst: [u8]) {
+    let shown: [u8] = t.shown
+    let changed: [u32] = t.changed
+    let byte: [u8] = t.byte
+    for x in 0u64..dst.len / 4u64 {
+        let (i, o) = (x * 3u64, x * 4u64)
+        let (r, g, b) = ((sums[i] >> TO_STEP).to_u64(), (sums[i + 1u64] >> TO_STEP).to_u64(), (sums[i + 2u64] >> TO_STEP).to_u64())
+        if t.colors.grey {
+            let l = byte[(grey_of(changed[r], changed[g], changed[b]) >> 2u32).to_u64()].to_u32()
+            std.bytes.store_u32_le_slice(mut dst, o, 0xff00_0000u32 | l * 0x01_0101u32)
+        } else {
+            std.bytes.store_u32_le_slice(mut dst, o, 0xff00_0000u32 | shown[r].to_u32() | (shown[g].to_u32() << 8u32) | (shown[b].to_u32() << 16u32))
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn finish_clear(sums: [u32], t: Tone, squares: Option<Squares>, y: u64, mut dst: [u8]) {
+    for x in 0u64..dst.len / 4u64 {
+        let i = x * 4u64
+        let a = (sums[i + 3u64] + HALF) >> WHOLE_BITS
+        let (r, g, b) = (0u32, 0u32, 0u32)
+        if a > 0u32 {
+            // The colour itself, without what it lets through.
+            r = t.changed[(std.num.min((sums[i] >> WHOLE_BITS) * FULL / a, FULL) >> 2u32).to_u64()]
+            g = t.changed[(std.num.min((sums[i + 1u64] >> WHOLE_BITS) * FULL / a, FULL) >> 2u32).to_u64()]
+            b = t.changed[(std.num.min((sums[i + 2u64] >> WHOLE_BITS) * FULL / a, FULL) >> 2u32).to_u64()]
+            if t.colors.grey {
+                let l = grey_of(r, g, b)
+                r = l
+                g = l
+                b = l
+            }
+        }
+        let seen = ((a + 128u32) / 257u32).to_u8()
+        if squares is .Some(s) && a < FULL {
+            let back = s.at(x, y) * (FULL - a) / FULL
+            r = r * a / FULL + back
+            g = g * a / FULL + back
+            b = b * a / FULL + back
+            seen = 255u8
+        } else if squares is .Some(_) { seen = 255u8 }
+        dst[i] = t.byte[(std.num.min(r, FULL) >> 2u32).to_u64()]
+        dst[i + 1u64] = t.byte[(std.num.min(g, FULL) >> 2u32).to_u64()]
+        dst[i + 2u64] = t.byte[(std.num.min(b, FULL) >> 2u32).to_u64()]
+        dst[i + 3u64] = seen
+    }
+}
+
+/// How large the sides of a resized picture can be.
+pub const MAX_SIDE: u64 = 32768
+
+/// How many pixels may wait to be mixed with others.
+priv const MOST_WAITING: u64 = 4_000_000
+
+/// The whole picture as `w` by `h` pixels.
+pub fn Picture.resized(p: Picture, w: u64, h: u64) -> Picture needs { std.tasks.Tasks } requires w > 0 && h > 0 && p.w > 0 && p.h > 0 {
+    let (sx, sy) = (p.w.to_f64() / w.to_f64(), p.h.to_f64() / h.to_f64())
+    // Rows that are mixed across wait in memory for each other. That's too many if a tall picture becomes a wide one, and then it's
+    // done on its side.
+    let (rows, columns) = (sy.ceil().to_u64() * w, sx.ceil().to_u64() * h)
+    if rows > MOST_WAITING && columns < rows {
+        let on_side = Turn { swap: true, back_x: false, back_y: false }
+        return p.clone().turned(on_side).resized(h, w).turned(on_side)
+    }
+    let across = Mix.new(w, 0.0, sx, p.w, p.w.to_f64(), way_for(sx))
+    let down = Mix.new(h, 0.0, sy, p.h, p.h.to_f64(), way_for(sy))
+    Picture { w, h, px: scaled(p, across, down, Tone.of(Colors {}), .None), solid: p.solid }
+}
+
+priv fn way_for(step: f64) -> Way { if step == 1.0 { .One } else if step < 1.0 { .Near } else { .Cover } }
+
+// ---- On the screen
+
+/// A picture, and the same at half the size again and again. What's shown small is made from one of those that is at most twice
+/// as large, so that a large picture takes no longer than a small one.
+pub struct Stack { sizes: Vec<Picture>
+    /// How large the picture itself is. Half of an odd side leaves half a pixel over.
+    w: u64, h: u64 }
+
+/// No picture is halved that is smaller than this.
+priv const SMALLEST: u64 = 256
+
+pub fn Stack.new(move p: Picture) -> Stack needs { std.tasks.Tasks } {
+    let s = Stack { sizes: [], w: p.w, h: p.h }
+    let t = Tone.of(Colors {})
+    s.sizes.push(move p)
+    while true {
+        let last = s.sizes[s.sizes.len() - 1u64]
+        if std.num.max(last.w, last.h) <= SMALLEST || std.num.min(last.w, last.h) < 2u64 { break }
+        let next = last.halved(t)
+        s.sizes.push(move next)
+    }
+    s
+}
+
+pub fn Stack.turned(move s: Stack, t: Turn) -> Stack needs { std.tasks.Tasks } {
+    if t.is_none() { return s }
+    // Halves begin at the left and top, and the turned ones may have to begin at the other end. So they're made again.
+    Stack.new(s.take_whole().turned(t))
+}
+
+/// The picture itself.
+pub fn Stack.whole(s: Stack) -> view Picture from { s } { s.sizes[0] }
+
+/// The same, and the rest is gone.
+pub fn Stack.take_whole(move s: Stack) -> Picture {
+    s.sizes.truncate(1)
+    s.sizes.pop() ?? Picture { w: 0, h: 0, px: [], solid: true }
+}
+
+fn Picture.halved(p: Picture, t: Tone) -> Picture needs { std.tasks.Tasks } {
+    let (w, h) = ((p.w + 1u64) / 2u64, (p.h + 1u64) / 2u64)
+    let out = Vec.filled<u8>(w * h * 4u64, 255u8)
+    std.tasks.par_for_chunks_mut(mut out, 16u64 * w * 4u64) { part, mut px =>
+        for y in 0u64..px.len / (w * 4u64) {
+            let top = (part * 16u64 + y) * 2u64
+            let low = std.num.min(top + 1u64, p.h - 1u64)
+            let (a, b) = (p.px[top * p.w * 4u64..(top + 1u64) * p.w * 4u64], p.px[low * p.w * 4u64..(low + 1u64) * p.w * 4u64])
+            if p.solid { halve_solid(a, b, t, mut px[y * w * 4u64..(y + 1u64) * w * 4u64]) } else { halve_clear(a, b, t, mut px[y * w * 4u64..(y + 1u64) * w * 4u64]) }
+        }
+    }
+    Picture { w, h, px: move out, solid: p.solid }
+}
+
+@overflow(wrap)
+priv fn halve_solid(a: [u8], b: [u8], t: Tone, mut dst: [u8]) {
+    let light: [u32] = t.light
+    let byte: [u8] = t.byte
+    let last = a.len - 4u64
+    for x in 0u64..dst.len / 4u64 {
+        let i = x * 8u64
+        let j = std.num.min(i + 4u64, last)
+        let (c, d, e, f) = (std.bytes.load_u32_le(a, i), std.bytes.load_u32_le(a, j), std.bytes.load_u32_le(b, i), std.bytes.load_u32_le(b, j))
+        let r = light[(c & 255u32).to_u64()] + light[(d & 255u32).to_u64()] + light[(e & 255u32).to_u64()] + light[(f & 255u32).to_u64()]
+        let g = light[((c >> 8u32) & 255u32).to_u64()] + light[((d >> 8u32) & 255u32).to_u64()] + light[((e >> 8u32) & 255u32).to_u64()] + light[((f >> 8u32) & 255u32).to_u64()]
+        let u = light[((c >> 16u32) & 255u32).to_u64()] + light[((d >> 16u32) & 255u32).to_u64()] + light[((e >> 16u32) & 255u32).to_u64()] + light[((f >> 16u32) & 255u32).to_u64()]
+        let out = 0xff00_0000u32 | byte[(r >> 4u32).to_u64()].to_u32() | (byte[(g >> 4u32).to_u64()].to_u32() << 8u32) | (byte[(u >> 4u32).to_u64()].to_u32() << 16u32)
+        std.bytes.store_u32_le_slice(mut dst, x * 4u64, out)
+    }
+}
+
+@overflow(wrap)
+priv fn halve_clear(a: [u8], b: [u8], t: Tone, mut dst: [u8]) {
+    let last = a.len - 4u64
+    for x in 0u64..dst.len / 4u64 {
+        let i = x * 8u64
+        let j = std.num.min(i + 4u64, last)
+        let sums = [0u32; 3]
+        let seen: u32 = 0
+        for c in [std.bytes.load_u32_le(a, i), std.bytes.load_u32_le(a, j), std.bytes.load_u32_le(b, i), std.bytes.load_u32_le(b, j)] {
+            let s = c >> 24u32
+            seen += s
+            sums[0] = sums[0] + t.light[(c & 255u32).to_u64()] * s
+            sums[1] = sums[1] + t.light[((c >> 8u32) & 255u32).to_u64()] * s
+            sums[2] = sums[2] + t.light[((c >> 16u32) & 255u32).to_u64()] * s
+        }
+        for k in 0u64..3u64 { dst[x * 4u64 + k] = if seen == 0u32 { 0u8 } else { t.byte[((sums[k] / seen) >> 2u32).to_u64()] } }
+        dst[x * 4u64 + 3u64] = ((seen + 2u32) / 4u32).to_u8()
+    }
+}
+
+/// Where a picture goes: its top left corner and its size, in pixels of the area that it's drawn into.
+@derive(Copy, Eq, Show)
+pub struct Place { x: f64, y: f64, w: f64, h: f64 }
+
+/// What was drawn: `w` by `h` pixels that go to `x`, `y`.
+pub struct Drawn { x: u64, y: u64, w: u64, h: u64, px: Vec<u8> }
+
+/// The part of the picture that shows in an area of `w` by `h` pixels. From twice its size on, its pixels stay sharp squares.
+/// `side` is that of the squares behind clear places.
+pub fn Stack.draw(s: Stack, at: Place, w: u64, h: u64, t: Tone, side: u64) -> Drawn needs { std.tasks.Tasks } {
+    let (x0, x1) = shown_part(at.x, at.w, w)
+    let (y0, y1) = shown_part(at.y, at.h, h)
+    let d = Drawn { x: x0, y: y0, w: x1 - x0, h: y1 - y0, px: [] }
+    if d.w == 0u64 || d.h == 0u64 || s.sizes.is_empty() { return d }
+    // How many pixels of the picture one on the screen has, each way.
+    let (sx, sy) = (s.w.to_f64() / at.w, s.h.to_f64() / at.h)
+    let level: u64 = 0
+    let part: f64 = 1.0
+    while level + 1u64 < s.sizes.len() && std.num.min(sx, sy) * part >= 2.0 {
+        level += 1u64
+        part = part * 0.5
+    }
+    let p = s.sizes[level]
+    let across = Mix.new(d.w, (x0.to_f64() - at.x) * sx * part, sx * part, p.w, s.w.to_f64() * part, screen_way(sx * part))
+    let down = Mix.new(d.h, (y0.to_f64() - at.y) * sy * part, sy * part, p.h, s.h.to_f64() * part, screen_way(sy * part))
+    d.px = scaled(p, across, down, t, .Some(Squares { side, dark: t.light[DARK_SQUARE], light: t.light[LIGHT_SQUARE], x: x0, y: y0 }))
+    d
+}
+
+/// The bytes of the two greys behind clear places.
+priv const DARK_SQUARE: u64 = 34
+priv const LIGHT_SQUARE: u64 = 51
+
+priv fn screen_way(step: f64) -> Way { if step == 1.0 || step <= 0.5 { .One } else if step < 1.0 { .Near } else { .Cover } }
+
+/// The pixels from the first to after the last one that the picture covers on one side of the area.
+priv fn shown_part(at: f64, size: f64, area: u64) -> (u64, u64) {
+    let from = std.num.clamp(at.round(), 0.0f64, area.to_f64())
+    let to = std.num.clamp((at + std.num.max(size, 1.0f64)).round(), from, area.to_f64())
+    (from.to_u64(), to.to_u64())
+}

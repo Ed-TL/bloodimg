@@ -1,0 +1,139 @@
+/// Turning and mirroring pictures, by the user or as the camera was held.
+namespace pic
+
+/// Which pixel of a picture goes where: the sides swap first, and then either can be counted from its other end.
+@derive(Copy, Eq, Show)
+pub struct Turn { swap: bool = false, back_x: bool = false, back_y: bool = false }
+
+pub fn Turn.is_none(t: Turn) -> bool { !t.swap && !t.back_x && !t.back_y }
+
+/// The same with the result turned a quarter to the right.
+pub fn Turn.right(t: Turn) -> Turn {
+    if t.swap { Turn { swap: false, back_x: !t.back_x, back_y: t.back_y } } else { Turn { swap: true, back_x: t.back_x, back_y: !t.back_y } }
+}
+
+/// The same with the result turned a quarter to the left.
+pub fn Turn.left(t: Turn) -> Turn {
+    if t.swap { Turn { swap: false, back_x: t.back_x, back_y: !t.back_y } } else { Turn { swap: true, back_x: !t.back_x, back_y: t.back_y } }
+}
+
+/// The same with the result turned over: left to right if `across`, or else upside down.
+pub fn Turn.flipped(t: Turn, across: bool) -> Turn {
+    if across != t.swap { Turn { back_x: !t.back_x, ..t } } else { Turn { back_y: !t.back_y, ..t } }
+}
+
+/// This turn and then `next`, as one.
+pub fn Turn.then(t: Turn, next: Turn) -> Turn {
+    let (x, y) = if t.swap { (next.back_y, next.back_x) } else { (next.back_x, next.back_y) }
+    Turn { swap: t.swap != next.swap, back_x: t.back_x != x, back_y: t.back_y != y }
+}
+
+/// What makes a picture that's turned like this one turned like `to`.
+pub fn Turn.change_to(t: Turn, to: Turn) -> Turn {
+    let back = if t.swap { Turn { swap: true, back_x: t.back_y, back_y: t.back_x } } else { t }
+    back.then(to)
+}
+
+/// The size of a `w` by `h` picture once it's turned.
+pub fn Turn.size(t: Turn, w: u64, h: u64) -> (u64, u64) { if t.swap { (h, w) } else { (w, h) } }
+
+/// How a camera says in a JPEG file that the picture is to be turned, as a number from 1 to 8.
+fn Turn.from_exif(n: u64) -> Turn {
+    match n {
+        2 => Turn { back_x: true }
+        3 => Turn { back_x: true, back_y: true }
+        4 => Turn { back_y: true }
+        5 => Turn { swap: true }
+        6 => Turn { swap: true, back_y: true }
+        7 => Turn { swap: true, back_x: true, back_y: true }
+        8 => Turn { swap: true, back_x: true }
+        _ => Turn {}
+    }
+}
+
+/// How many rows one thread turns at a time, and how many pixels of them before it goes on to the next ones.
+priv const ROWS: u64 = 32
+priv const TILE: u64 = 32
+
+pub fn Picture.turned(move p: Picture, t: Turn) -> Picture needs { std.tasks.Tasks } {
+    if t.is_none() || p.w == 0u64 || p.h == 0u64 { return p }
+    let (w, h) = t.size(p.w, p.h)
+    let out = Vec.filled<u8>(w * h * 4u64, 0u8)
+    let from: [u8] = p.px
+    let (pw, ph) = (p.w, p.h)
+    std.tasks.par_for_chunks_mut(mut out, ROWS * w * 4u64) { part, mut rows => turn_rows(from, pw, ph, t, part * ROWS, w, mut rows) }
+    Picture { w, h, px: move out, solid: p.solid }
+}
+
+/// Fills `rows`, which are `w` pixels wide and start at the row `first` of the result.
+@overflow(wrap)
+priv fn turn_rows(from: [u8], pw: u64, ph: u64, t: Turn, first: u64, w: u64, mut rows: [u8]) {
+    let n = rows.len / (w * 4u64)
+    // Where the first pixel of a row comes from, and how far on the next one is.
+    let step = (if t.swap { pw } else { 1u64 }) * 4u64
+    let back = if t.swap { t.back_y } else { t.back_x }
+    let x0: u64 = 0
+    while x0 < w {
+        let x1 = std.num.min(x0 + TILE, w)
+        for y in 0u64..n {
+            let row = first + y
+            let (a, b) = if t.swap { (row, x0) } else { (x0, row) }
+            let sx = if t.back_x { pw - 1u64 - a } else { a }
+            let sy = if t.back_y { ph - 1u64 - b } else { b }
+            let at = (sy * pw + sx) * 4u64
+            let to = (y * w + x0) * 4u64
+            for _ in x0..x1 {
+                std.bytes.store_u32_le_slice(mut rows, to, std.bytes.load_u32_le(from, at))
+                at = if back { at - step } else { at + step }
+                to += 4u64
+            }
+        }
+        x0 = x1
+    }
+}
+
+// ---- What the camera says
+
+priv fn u16_at(b: [u8], at: u64, small_first: bool) -> u64 {
+    let (x, y) = (b[at].to_u64(), b[at + 1u64].to_u64())
+    if small_first { x | (y << 8u64) } else { (x << 8u64) | y }
+}
+
+priv fn u32_at(b: [u8], at: u64, small_first: bool) -> u64 {
+    let (x, y) = (u16_at(b, at, small_first), u16_at(b, at + 2u64, small_first))
+    if small_first { x | (y << 16u64) } else { (x << 16u64) | y }
+}
+
+/// How a JPEG file says that it's to be turned. Not at all if it doesn't, or if it's some other file.
+pub fn camera_turn(file: [u8]) -> Turn {
+    if file.len < 4u64 || file[0] != 0xffu8 || file[1] != 0xd8u8 { return Turn {} }
+    let at: u64 = 2
+    while at + 4u64 <= file.len && file[at] == 0xffu8 {
+        let mark = file[at + 1u64]
+        if mark == 0xffu8 { at += 1u64; continue }
+        // The pixels start, so there's no more to read.
+        if mark == 0xdau8 || mark == 0xd9u8 { break }
+        let n = u16_at(file, at + 2u64, false)
+        if n < 2u64 || at + 2u64 + n > file.len { break }
+        let body = file[at + 4u64..at + 2u64 + n]
+        if mark == 0xe1u8 && body.len >= 6u64 && body[0..6].eq(b"Exif\0\0") { return turn_in(body[6u64..body.len]) }
+        at += 2u64 + n
+    }
+    Turn {}
+}
+
+/// The turn in the block of facts that cameras write, which has the layout of a TIFF file.
+priv fn turn_in(b: [u8]) -> Turn {
+    if b.len < 8u64 { return Turn {} }
+    let small_first = b[0] == 73u8 && b[1] == 73u8
+    if !small_first && !(b[0] == 77u8 && b[1] == 77u8) { return Turn {} }
+    if u16_at(b, 2, small_first) != 42u64 { return Turn {} }
+    let list = u32_at(b, 4, small_first)
+    if list + 2u64 > b.len { return Turn {} }
+    for i in 0u64..u16_at(b, list, small_first) {
+        let at = list + 2u64 + i * 12u64
+        if at + 12u64 > b.len { break }
+        if u16_at(b, at, small_first) == 0x0112u64 { return Turn.from_exif(u16_at(b, at + 8u64, small_first)) }
+    }
+    Turn {}
+}

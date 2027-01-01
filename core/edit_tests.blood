@@ -1,0 +1,62 @@
+namespace pic
+
+test "an edit changes the size with its turns" {
+    let e = Edit {}
+    assert e.is_none() && e.size_of(30, 20) == (30u64, 20u64)
+    let t = e.with_turn(e.turn.right())
+    assert !t.is_none() && t.size_of(30, 20) == (20u64, 30u64)
+    let s = t.with_size(10, 15, 30, 20)
+    assert s.size_of(30, 20) == (10u64, 15u64)
+    // The new size turns along, and stays over a half turn.
+    assert s.with_turn(s.turn.right()).size_of(30, 20) == (15u64, 10u64)
+    assert s.with_turn(s.turn.flipped(true)).size_of(30, 20) == (10u64, 15u64)
+    // Its own size is no change.
+    assert t.with_size(20, 30, 30, 20).size is .None
+    assert e.with_size(99_999, 20, 30, 20).size == .Some((MAX_SIDE, 20u64))
+}
+
+test "steps are undone and done again" {
+    let h = History {}
+    assert !h.can_undo() && !h.can_redo() && h.now().is_none()
+    h.push(Edit {})
+    assert !h.can_undo()
+    let a = Edit { turn: Turn {}.right() }
+    let b = Edit { colors: Colors { grey: true }, ..a }
+    h.push(a)
+    h.push(b)
+    h.undo()
+    assert h.now() == a && h.can_redo()
+    h.redo()
+    assert h.now() == b && !h.can_redo()
+    h.undo()
+    h.undo()
+    h.undo()
+    assert h.now().is_none() && !h.can_undo()
+    // A new step takes the place of those that were undone.
+    h.push(b)
+    assert h.now() == b && !h.can_redo() && h.steps.len() == 2u64
+}
+
+test "an edited picture is turned, coloured and then resized" {
+    provide { std.tasks.PoolTasks } {
+        let p = made(4, 2) { x, _y => if x < 2u64 { [255u8, 0u8, 0u8, 255u8] } else { [0u8, 0u8, 0u8, 255u8] } }
+        let out = p.edited(Edit { turn: Turn {}.right(), colors: Colors { grey: true }, size: .Some((1u64, 2u64)) })
+        assert out.w == 1u64 && out.h == 2u64
+        // Red has 0.2126 of the light of white.
+        assert out.px[0] == 127u8 && out.px[1] == 127u8 && out.px[2] == 127u8 && out.px[4] == 0u8
+    }
+}
+
+test "stops double the light and gamma lifts the middle" {
+    provide { std.tasks.PoolTasks } {
+        let p = made(1, 1) { _x, _y => [100u8, 100u8, 100u8, 77u8] }
+        let q = made(1, 1) { _x, _y => [100u8, 100u8, 100u8, 77u8] }
+        p.recolor(Colors { stops: 1.0 })
+        assert p.px == [138u8, 138u8, 138u8, 77u8].to_vec()
+        q.recolor(Colors { gamma: 2.0 })
+        assert (q.px[0].to_f64() - from_light(to_light(100.0 / 255.0).pow(0.5)) * 255.0).abs() <= 0.5
+        let r = made(1, 1) { _x, _y => [255u8, 200u8, 0u8, 255u8] }
+        r.recolor(Colors { stops: 3.0 })
+        assert r.px == [255u8, 255u8, 0u8, 255u8].to_vec()
+    }
+}

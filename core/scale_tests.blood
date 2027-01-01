@@ -1,0 +1,191 @@
+namespace pic
+
+/// A picture whose pixels come from `f`.
+fn made(w: u64, h: u64, f: |u64, u64| -> [u8; 4]) -> Picture {
+    let px = Vec.with_capacity<u8>(w * h * 4u64)
+    for y in 0u64..h { for x in 0u64..w { for b in f(x, y) { px.push(b) } } }
+    let solid = is_solid(px)
+    Picture { w, h, px: move px, solid }
+}
+
+/// Noise that's always the same.
+fn noise(x: u64, y: u64, k: u64) -> u8 { ((x * 7919u64 + y * 104_729u64 + k * 1_299_709u64) * 2_654_435_761u64 % 65_521u64 % 256u64).to_u8() }
+
+fn noisy(w: u64, h: u64, clear: bool) -> Picture { made(w, h) { x, y => [noise(x, y, 1), noise(x, y, 2), noise(x, y, 3), if clear { noise(x, y, 4) } else { 255u8 }] } }
+
+/// What a pixel of the scaled picture should be, straight from the light of all that it covers.
+fn exact(p: Picture, x0: f64, x1: f64, y0: f64, y1: f64) -> [f64; 4] {
+    let sums = [0.0f64; 4]
+    let all: f64 = 0.0
+    for y in y0.floor().to_u64()..std.num.min(y1.ceil().to_u64(), p.h) {
+        let high = std.num.min(y1, y.to_f64() + 1.0) - std.num.max(y0, y.to_f64())
+        for x in x0.floor().to_u64()..std.num.min(x1.ceil().to_u64(), p.w) {
+            let part = high * (std.num.min(x1, x.to_f64() + 1.0) - std.num.max(x0, x.to_f64()))
+            let i = (y * p.w + x) * 4u64
+            let seen = p.px[i + 3u64].to_f64() / 255.0
+            for k in 0u64..3u64 { sums[k] = sums[k] + to_light(p.px[i + k].to_f64() / 255.0) * seen * part }
+            sums[3] = sums[3] + seen * part
+            all += part
+        }
+    }
+    let out = [0.0f64; 4]
+    for k in 0u64..3u64 { out[k] = if sums[3] > 0.0 { from_light(sums[k] / sums[3]) * 255.0 } else { 0.0 } }
+    out[3] = sums[3] / all * 255.0
+    out
+}
+
+test "a smaller picture is the mean of the light" {
+    provide { std.tasks.PoolTasks } {
+        for clear in [false, true] {
+            let p = noisy(97, 61, clear)
+            let (w, h) = (40u64, 23u64)
+            let small = p.resized(w, h)
+            assert small.solid == !clear
+            for y in 0u64..h {
+                for x in 0u64..w {
+                    let (sx, sy) = (97.0f64 / 40.0, 61.0f64 / 23.0)
+                    let want = exact(p, x.to_f64() * sx, (x + 1u64).to_f64() * sx, y.to_f64() * sy, (y + 1u64).to_f64() * sy)
+                    for k in 0u64..4u64 { assert (small.px[(y * w + x) * 4u64 + k].to_f64() - want[k]).abs() < 1.6 }
+                }
+            }
+        }
+    }
+}
+
+test "one colour stays the same at every size" {
+    provide { std.tasks.PoolTasks } {
+        for n in [0u8, 1u8, 2u8, 5u8, 17u8, 100u8, 200u8, 254u8, 255u8] {
+            let p = made(50, 37) { _x, _y => [n, 255u8 - n, n, 255u8] }
+            for (w, h) in [(20u64, 11u64), (50u64, 12u64), (90u64, 75u64)] {
+                let q = p.resized(w, h)
+                for i in 0u64..w * h { assert q.px[i * 4u64] == n && q.px[i * 4u64 + 1u64] == 255u8 - n && q.px[i * 4u64 + 3u64] == 255u8 }
+            }
+            let s = Stack.new(p.resized(700, 500))
+            for level in s.sizes { assert level.px[0] == n && level.px[(level.w * level.h - 1u64) * 4u64] == n }
+        }
+    }
+}
+
+test "what's clear doesn't bleed its colour" {
+    provide { std.tasks.PoolTasks } {
+        // Red that shows, next to green that doesn't.
+        let p = made(8, 8) { x, _y => if x % 2u64 == 0u64 { [255u8, 0u8, 0u8, 255u8] } else { [0u8, 255u8, 0u8, 0u8] } }
+        let q = p.resized(4, 4)
+        for i in 0u64..16u64 { assert q.px[i * 4u64] == 255u8 && q.px[i * 4u64 + 1u64] == 0u8 && q.px[i * 4u64 + 3u64] == 128u8 }
+        let half = p.halved(Tone.of(Colors {}))
+        assert half.px[0] == 255u8 && half.px[1] == 0u8 && half.px[3] == 128u8
+    }
+}
+
+test "at its own size the picture is drawn as it is" {
+    provide { std.tasks.PoolTasks } {
+        let p = noisy(300, 200, false)
+        let px = p.px.clone()
+        let s = Stack.new(move p)
+        let t = Tone.of(Colors {})
+        let d = s.draw(Place { x: 10.0, y: 20.0, w: 300.0, h: 200.0 }, 400, 300, t, 8)
+        assert d.x == 10u64 && d.y == 20u64 && d.w == 300u64 && d.h == 200u64
+        assert d.px == px
+        // Moved over the edges, so that a part of it shows.
+        let e = s.draw(Place { x: -50.0, y: -60.0, w: 300.0, h: 200.0 }, 100, 90, t, 8)
+        assert e.x == 0u64 && e.y == 0u64 && e.w == 100u64 && e.h == 90u64
+        for y in 0u64..90u64 { for x in 0u64..100u64 { assert e.px[(y * 100u64 + x) * 4u64] == px[((y + 60u64) * 300u64 + x + 50u64) * 4u64] } }
+    }
+}
+
+test "pixels shown large are sharp squares" {
+    provide { std.tasks.PoolTasks } {
+        let p = noisy(5, 4, false)
+        let px = p.px.clone()
+        let s = Stack.new(move p)
+        let d = s.draw(Place { x: 0.0, y: 0.0, w: 40.0, h: 32.0 }, 40, 32, Tone.of(Colors {}), 8)
+        for y in 0u64..32u64 { for x in 0u64..40u64 { for k in 0u64..3u64 { assert d.px[(y * 40u64 + x) * 4u64 + k] == px[(y / 8u64 * 5u64 + x / 8u64) * 4u64 + k] } } }
+    }
+}
+
+test "a picture shown small is close to the exact mean" {
+    provide { std.tasks.PoolTasks } {
+        // Odd sides, so that the halves end with a part of a pixel. A soft picture, as the halves are rounded.
+        let p = made(1201, 803) { x, y => [(x * 255u64 / 1200u64).to_u8(), (y * 255u64 / 802u64).to_u8(), ((x + y) * 255u64 / 2002u64).to_u8(), 255u8] }
+        let s = Stack.new(Picture { w: p.w, h: p.h, px: p.px.clone(), solid: true })
+        let (w, h) = (263u64, 176u64)
+        let d = s.draw(Place { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, w, h, Tone.of(Colors {}), 8)
+        let (sx, sy) = (1201.0f64 / 263.0, 803.0f64 / 176.0)
+        for y in 0u64..h {
+            for x in 0u64..w {
+                let want = exact(p, x.to_f64() * sx, (x + 1u64).to_f64() * sx, y.to_f64() * sy, (y + 1u64).to_f64() * sy)
+                for k in 0u64..3u64 { assert (d.px[(y * w + x) * 4u64 + k].to_f64() - want[k]).abs() < 2.0 }
+            }
+        }
+    }
+}
+
+test "squares show through clear places and stay where they are" {
+    provide { std.tasks.PoolTasks } {
+        let p = made(64, 64) { _x, _y => [200u8, 10u8, 10u8, 0u8] }
+        let s = Stack.new(move p)
+        let t = Tone.of(Colors {})
+        for zoom in [1.0f64, 0.7f64, 1.5f64, 3.0f64] {
+            for x in [0.0f64, -5.0f64, 3.0f64] {
+                let d = s.draw(Place { x, y: 0.0, w: 64.0 * zoom, h: 64.0 * zoom }, 40, 40, t, 8)
+                for row in 0u64..d.h { for col in 0u64..d.w {
+                    let want = if ((col + d.x) / 8u64 + (row + d.y) / 8u64) % 2u64 == 0u64 { 34u8 } else { 51u8 }
+                    let i = (row * d.w + col) * 4u64
+                    assert d.px[i] == want && d.px[i + 1u64] == want && d.px[i + 3u64] == 255u8
+                } }
+            }
+        }
+    }
+}
+
+test "drawn and saved colours are the same" {
+    provide { std.tasks.PoolTasks } {
+        for c in [Colors { stops: 1.0 }, Colors { gamma: 2.2 }, Colors { stops: -0.5, gamma: 0.7, grey: true }, Colors { grey: true }] {
+            let p = noisy(64, 64, false)
+            let s = Stack.new(Picture { w: 64, h: 64, px: p.px.clone(), solid: true })
+            let d = s.draw(Place { x: 0.0, y: 0.0, w: 64.0, h: 64.0 }, 64, 64, Tone.of(c), 8)
+            p.recolor(c)
+            for i in 0u64..p.px.len() { assert (d.px[i].to_i64() - p.px[i].to_i64()).abs() <= 1 }
+        }
+    }
+}
+
+test "nothing is drawn of a picture outside the area" {
+    provide { std.tasks.PoolTasks } {
+        let s = Stack.new(noisy(10, 10, false))
+        let d = s.draw(Place { x: 500.0, y: 0.0, w: 10.0, h: 10.0 }, 100, 100, Tone.of(Colors {}), 8)
+        assert d.w == 0u64 && d.px.is_empty()
+    }
+}
+
+test "every pixel counts, even if thousands of them make one" {
+    provide { std.tasks.PoolTasks } {
+        // Half black and half white, in both directions.
+        for (w, h) in [(24_000u64, 1u64), (1u64, 24_000u64)] {
+            let p = made(w, h) { x, y => if x + y < 12_000u64 { [0u8, 0u8, 0u8, 255u8] } else { [255u8, 255u8, 255u8, 255u8] } }
+            let q = p.resized(1, 1)
+            assert (q.px[0].to_i64() - 188).abs() <= 1
+        }
+    }
+}
+
+test "a very tall picture becomes a very wide one in little memory" {
+    provide { std.tasks.PoolTasks } {
+        let p = made(2, 30_000) { _x, y => if y < 15_000u64 { [0u8, 0u8, 0u8, 255u8] } else { [255u8, 255u8, 255u8, 255u8] } }
+        let q = p.resized(30_000, 2)
+        assert q.w == 30_000u64 && q.h == 2u64 && q.px.len() == 240_000u64
+        for x in [0u64, 15_000u64, 29_999u64] { assert q.px[x * 4u64] == 0u8 && q.px[(30_000u64 + x) * 4u64] == 255u8 }
+    }
+}
+
+test "black stays black with any gamma, also where pixels are mixed" {
+    provide { std.tasks.PoolTasks } {
+        let p = made(40, 40) { _x, _y => [0u8, 0u8, 0u8, 255u8] }
+        for gamma in [MIN_GAMMA, 1.0f64, MAX_GAMMA] {
+            for grey in [false, true] {
+                let d = Stack.new(p.clone()).draw(Place { x: 0.0, y: 0.0, w: 17.0, h: 17.0 }, 17, 17, Tone.of(Colors { gamma, grey }), 8)
+                for i in 0u64..d.w * d.h { assert d.px[i * 4u64] == 0u8 }
+            }
+        }
+    }
+}

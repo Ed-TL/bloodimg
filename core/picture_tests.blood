@@ -1,0 +1,70 @@
+namespace pic
+
+fn why(bytes: [u8]) -> str needs { std.tasks.Tasks } { try { let _ = Picture.from_file(bytes)?; "" } catch { e => e.why } }
+
+test "pictures come back from the files that they're saved as" {
+    provide { std.tasks.PoolTasks } {
+        let p = noisy(37, 21, true)
+        let px = p.px.clone()
+        let png = Picture.from_file(p.to_file(.Png, 90)?)?
+        assert png.px == px && png.w == 37u64 && png.h == 21u64 && !png.solid
+        let q = noisy(37, 21, false)
+        let solid = q.px.clone()
+        let bmp = Picture.from_file(q.to_file(.Bmp, 90)?)?
+        assert bmp.px == solid && bmp.solid
+        let soft = made(64, 48) { x, y => [(x * 4u64).to_u8(), (y * 5u64).to_u8(), 128u8, 255u8] }
+        let was = soft.px.clone()
+        let jpeg = Picture.from_file(soft.to_file(.Jpeg, 95)?)?
+        assert jpeg.solid && jpeg.w == 64u64
+        for i in 0u64..was.len() { assert (jpeg.px[i].to_i64() - was[i].to_i64()).abs() < 12 }
+    }
+}
+
+test "a JPEG has white where the picture was clear" {
+    provide { std.tasks.PoolTasks } {
+        let p = made(16, 16) { _x, _y => [0u8, 0u8, 0u8, 0u8] }
+        let q = Picture.from_file(p.to_file(.Jpeg, 92)?)?
+        assert q.px[0] > 250u8
+    }
+}
+
+test "damaged files say why they don't open" {
+    provide { std.tasks.PoolTasks } {
+        let png = noisy(40, 40, false).to_file(.Png, 90)?
+        assert why([]) != "" && why(b"hello there, this is no image") != "" && why(png[0u64..png.len() / 2u64]) != ""
+        assert why(png) == ""
+    }
+}
+
+test "small pictures keep their shape" {
+    provide { std.tasks.PoolTasks } {
+        for (w, h, tw, th) in [(1000u64, 500u64, 256u64, 128u64), (300u64, 3000u64, 26u64, 256u64), (5000u64, 3u64, 256u64, 1u64), (40u64, 30u64, 40u64, 30u64), (256u64, 256u64, 256u64, 256u64)] {
+            let t = noisy(w, h, false).small(256)
+            assert t.w == tw && t.h == th
+        }
+    }
+}
+
+test "a small JPEG is close to one made from the whole file" {
+    provide { std.tasks.PoolTasks } {
+        let p = made(1601, 1203) { x, y => [(x * 255u64 / 1600u64).to_u8(), (y * 255u64 / 1202u64).to_u8(), (((x / 200u64) + (y / 200u64)) % 2u64 * 200u64).to_u8(), 255u8] }
+        let file = p.to_file(.Jpeg, 92)?
+        let whole = Picture.from_file(file)?.small(256)
+        let fast = thumb_of(file)?
+        assert fast.w == whole.w && fast.h == whole.h
+        let off: u64 = 0
+        for i in 0u64..fast.px.len() { off += (fast.px[i].to_i64() - whole.px[i].to_i64()).abs().to_u64() }
+        assert off < fast.px.len()
+    }
+}
+
+test "thumbnails have a name of their own for each state of a file" {
+    let a = thumb_name("/a/b.jpg", 10, 20)
+    assert a.len() == 16u64 && a == thumb_name("/a/b.jpg", 10, 20)
+    assert a != thumb_name("/a/b.jpg", 11, 20) && a != thumb_name("/a/b.jpg", 10, 21) && a != thumb_name("/a/c.jpg", 10, 20)
+    let _ = thumb_name("x", 0, -5)
+}
+
+test "paths come apart" {
+    assert base_name("/a/b.c.png") == "b.c.png" && folder("/a/b.png") == "/a/" && folder("b") == "" && stem("b.c.png") == "b.c" && extension("b.PNG") == "png" && extension("b") == "" && extension(".hidden") == ""
+}

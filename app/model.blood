@@ -1,0 +1,760 @@
+/// Everything the viewer knows, and how each message changes it. No window, files or clock in here.
+namespace bloodimg
+
+@derive(Copy, Eq, Show)
+pub enum Menu { Closed, File, Edit, View, Help }
+
+@derive(Eq, Show)
+pub enum Dialog {
+    Closed
+    /// The size that the image is saved in, as it's typed.
+    Resize { w: str, h: str }
+    /// The image's own file is about to be written over.
+    Replace { path: str }
+    /// Another file is there already where the image would go.
+    Overwrite { path: str }
+    Delete { path: str }
+    /// Edits would be lost.
+    Quit
+    Shortcuts
+    About
+}
+
+/// Work for the main loop, which has the workers and the file dialogs.
+@derive(Eq, Show)
+pub enum Job { Open, Save, SaveAs, WriteOver { path: str }, Copy, Delete { path: str }, HandOver }
+
+/// A short message over the image.
+@derive(Eq, Show)
+pub struct Notice { text: str, bad: bool, until_ns: u64 }
+
+/// A tooltip: the control it belongs to and where it goes. It opens after a moment.
+@derive(Eq, Show)
+pub struct Tip { text: str, keys: str, x: f32, y: f32, below: bool, since_ns: u64, open: bool }
+
+/// A field of the open dialog.
+@derive(Copy, Eq, Show)
+pub enum NumberPart { First, Second }
+
+pub struct NumberFields { first: ui.TextField = ui.TextField {}, second: ui.TextField = ui.TextField {} }
+
+/// An image in memory. `turn` is how its pixels are turned by now, and `w`, `h` and `size` are those of its file. Another
+/// `serial` means other pixels.
+pub struct Loaded { path: str, stack: pic.Stack, turn: pic.Turn, w: u64, h: u64, size: u64, time: i64, serial: u64 }
+
+/// Why a file didn't open, and its size and time then.
+@derive(Eq, Show)
+pub struct Fault { why: str, size: u64 = 0, time: i64 = 0 }
+
+/// A small picture in the folder view. `time` and `size` are those of the file that it was made from, and `seen` is when it was
+/// wanted last. One without an image couldn't be made.
+@derive(Copy)
+pub struct Thumb { image: ui.ImageId, w: f32, h: f32, size: u64, time: i64, seen: u64 }
+
+/// Where the image in the window's memory goes in the area, in screen pixels.
+@derive(Copy, Eq, Show)
+pub struct Part { x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0 }
+
+/// Everything that the drawn image depends on.
+@derive(Copy, Eq, Show)
+pub struct Look { serial: u64 = 0, colors: pic.Colors = pic.Colors {}, place: pic.Place = pic.Place { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, w: u64 = 0, h: u64 = 0, side: u64 = 8 }
+
+pub struct App {
+    settings: Settings = Settings {}
+    settings_path: str = ""
+    /// The settings aren't on the disk yet, and since when.
+    unsaved_settings_ns: Option<u64> = .None
+    system_finnish: bool = false
+    words: Words = Words {}
+
+    /// The folder with a slash after it, its images in order, and the chosen one. It can be gone from the list.
+    folder: str = ""
+    files: Vec<pic.Entry> = []
+    name: str = ""
+    /// Whether the list is the folder's. Lists with another number than the last one's are too late.
+    listed: bool = false
+    look_folder: bool = false
+    list_number: u64 = 0
+    /// The folder view is open instead of an image.
+    grid: bool = false
+    cells: pic.Grid = pic.Grid {}
+    thumbs: std.Map<str, Thumb> = std.Map.new<str, Thumb>()
+    /// Counts up each time the wanted ones change.
+    thumb_round: u64 = 0
+    wants_thumbs: bool = false
+
+    /// The chosen image and those next to it, as far as they're loaded. `on_screen` is the one that shows, which is the one
+    /// before until the chosen one is ready.
+    images: Vec<Loaded> = []
+    faults: std.Map<str, Fault> = std.Map.new<str, Fault>()
+    /// Counts up when a file can be another one than before. What was asked for with a lower number isn't taken any more.
+    number: u64 = 0
+    wants_images: bool = false
+    on_screen: str = ""
+    last_serial: u64 = 0
+
+    view: pic.View = pic.View {}
+    /// What's in the window's memory, where it goes, and what it was drawn from.
+    canvas: ui.ImageId = ui.ImageId.none()
+    part: Part = Part {}
+    drawn: Look = Look {}
+    tone: pic.Tone = pic.Tone.of(pic.Colors {})
+    tone_of: pic.Colors = pic.Colors {}
+    /// A drag moves the image, and the pointer was here last.
+    held: Option<(f64, f64)> = .None
+    /// Parts of a notch of the wheel, and when it zoomed last.
+    wheel: f32 = 0.0
+    zoomed_ns: u64 = 0
+
+    edits: std.Map<str, pic.History> = std.Map.new<str, pic.History>()
+    /// The card with the colours is open, and what a slider is dragged to.
+    adjusting: bool = false
+    trying: Option<pic.Colors> = .None
+
+    menu: Menu = .Closed
+    dialog: Dialog = .Closed
+    numbers: NumberFields = NumberFields {}
+    numbers_ready: bool = false
+    keep_sides: bool = true
+    notice: Option<Notice> = .None
+    tip: Option<Tip> = .None
+    job: Option<Job> = .None
+    /// A file dialog is open, and it's to be taken away.
+    asking: bool = false
+    stop_asking: bool = false
+    /// The one worker for it is saving, copying or deleting.
+    busy: bool = false
+    full: bool = false
+    quit: bool = false
+    /// The user wants to quit as soon as the worker is done.
+    leaving: bool = false
+
+    /// What the workers wake the window with, and the user's own folder.
+    bell: i32 = -1
+    home: str = ""
+    /// The folder that the small pictures are from.
+    thumbs_of: str = ""
+
+    scale: f64 = 1.0
+    /// The size of the window in points.
+    win_w: f32 = 0.0
+    win_h: f32 = 0.0
+    now_ns: u64 = 0
+}
+
+pub enum Msg {
+    Down { button: ui.Button, x: f32, y: f32, clicks: u32 }
+    Move { x: f32, y: f32 }
+    Up
+    Wheel { x: f32, y: f32, steps: f32, zoom: bool }
+    /// The wheel over the folder view, in points.
+    Scroll { by: f32 }
+    /// The bar of the folder view is dragged to a place from 0 to 1.
+    ScrollTo { at: f32 }
+    GridDown { x: f32, y: f32, clicks: u32 }
+
+    /// To the image before or after this one.
+    Step { back: bool }
+    Ends { last: bool }
+    /// An arrow key.
+    Arrow { dx: i64, dy: i64 }
+    Page { back: bool }
+    OpenChosen
+    ToggleGrid
+    Sort { order: pic.Order }
+
+    Zoom { steps: f64 }
+    Fit
+    ActualSize
+    Fullscreen
+    Escape
+
+    Turn { right: bool }
+    Flip { across: bool }
+    ToggleGrey
+    ToggleAdjust
+    /// A slider of the colours, in the steps that it has.
+    Slide { gamma: bool, value: f64, done: bool }
+    ResetColors
+    OpenResize
+    EditNumber { part: NumberPart, change: ui.FieldChange }
+    Percent { part: u64 }
+    SetKeepSides { on: bool }
+    Resize
+    Undo
+    Redo
+    Revert
+
+    Open
+    Save
+    SaveAs
+    Copy
+    Delete
+    HandOver
+    Quit
+    /// The open dialog's own button.
+    Agree
+
+    OpenMenu { menu: Menu }
+    Pick { group: u64, item: u64 }
+    Show { dialog: Dialog }
+    CloseDialog
+    SetLanguage { language: Language }
+    Hover { text: str, keys: str, x: f32, y: f32, below: bool }
+    Unhover
+    TipDue
+    NoticeOver
+    /// A worker has something, or a timer is up. The main loop sees to it.
+    Wake
+}
+
+pub const TIP_DELAY_NS: u64 = 450_000_000u64
+priv const SHORT_NS: u64 = 1_500_000_000u64
+priv const LONG_NS: u64 = 6_000_000_000u64
+/// How long after zooming the wheel still zooms, even if the whole image is in view again.
+priv const ZOOMING_NS: u64 = 400_000_000u64
+/// How far a notch of the wheel scrolls the folder view, in points.
+const SCROLL_STEP: f32 = 120.0
+
+// ---- What's chosen and what shows
+
+pub fn App.path(a: App) -> str { if a.name == "" { "" } else { "${a.folder}${a.name}" } }
+
+/// Where the image is in memory.
+fn App.loaded_at(a: App, path: str) -> Option<u64> { a.images.find_index { l => l.path == path } }
+
+/// Whether the chosen image is the one that shows.
+pub fn App.is_shown(a: App) -> bool { !a.grid && a.name != "" && a.on_screen == a.path() && a.loaded_at(a.on_screen) is .Some(_) }
+
+pub fn App.place_in_list(a: App) -> Option<u64> { pic.find_entry(a.files, a.name) }
+
+/// The entry for the chosen file, if the folder has it.
+pub fn App.chosen(a: App) -> Option<pic.Entry> { if a.place_in_list() is .Some(i) { .Some(a.files[i].clone()) } else { .None } }
+
+/// Takes an image, or a folder if the path ends with a slash, and has all of it read again.
+pub fn App.open(mut a: App, path: str) {
+    let folder = pic.folder(path)
+    if folder != a.folder {
+        a.files = []
+        a.listed = false
+        a.faults = std.Map.new<str, Fault>()
+        a.cells = pic.Grid { w: a.cells.w, h: a.cells.h }
+    }
+    a.folder = folder
+    a.look_folder = true
+    a.forget_file(path)
+    a.choose(pic.base_name(path))
+    a.grid = a.name == ""
+    a.wants_thumbs = true
+    a.show_chosen()
+}
+
+/// Lets go of what's known about a file, as it can be another one now.
+fn App.forget_file(mut a: App, path: str) {
+    a.images.retain { l => l.path != path }
+    let _ = a.faults.remove(path)
+    a.number += 1u64
+    a.wants_images = true
+}
+
+/// Makes another file the chosen one.
+fn App.choose(mut a: App, name: str) {
+    if a.name == name { return }
+    a.name = name.clone()
+    a.trying = .None
+    a.held = .None
+    a.wants_images = true
+}
+
+/// Puts the chosen image on the screen if it's loaded. Otherwise the one before it stays until then.
+fn App.show_chosen(mut a: App) {
+    if a.grid { return }
+    if a.name == "" && !a.files.is_empty() { a.choose(a.files[0].name) }
+    let path = a.path()
+    if a.loaded_at(path) is .Some(_) {
+        if a.on_screen != path {
+            a.on_screen = path
+            a.show_size()
+        }
+    } else if a.faults.contains(path) || path == "" { a.on_screen = "" }
+}
+
+/// Shows all of the image in the size that it has now.
+fn App.show_size(mut a: App) {
+    let .Some(i) = a.loaded_at(a.on_screen) else { return }
+    let (w, h) = a.edit().size_of(a.images[i].w, a.images[i].h)
+    a.view.show(w, h)
+    a.held = .None
+}
+
+/// The images to have in memory: the chosen one and then those next to it.
+pub fn App.near(a: App) -> Vec<str> {
+    if a.grid || a.name == "" { return [] }
+    let out: Vec<str> = [a.path()]
+    for back in [false, true] { if a.listed && pic.next_to(a.files, a.name, back) is .Some(i) { out.push("${a.folder}${a.files[i].name}") } }
+    out
+}
+
+/// Those of them that are still to be loaded. The rest of what's in memory goes, but what shows stays. The folder view needs none
+/// and keeps what there is, as the same image is often opened again.
+pub fn App.take_wanted(mut a: App) -> Vec<str> {
+    if a.grid { return [] }
+    let near = a.near()
+    let shown = a.on_screen.clone()
+    a.images.retain { l => near.contains(l.path) || l.path == shown }
+    let out: Vec<str> = []
+    for path in near { if a.loaded_at(path) is .None && !a.faults.contains(path) { out.push(path.clone()) } }
+    out
+}
+
+/// Takes an image that a worker has loaded, if it's still wanted.
+pub fn App.take_image(mut a: App, path: str, number: u64, move stack: pic.Stack, size: u64, time: i64) {
+    if number != a.number || !a.near().contains(path) { return }
+    a.images.retain { l => l.path != path }
+    let _ = a.faults.remove(path)
+    a.last_serial += 1u64
+    let (w, h) = (stack.w, stack.h)
+    a.images.push(Loaded { path: path.clone(), stack: move stack, turn: pic.Turn {}, w, h, size, time, serial: a.last_serial })
+    if path == a.path() && a.on_screen == path { a.show_size() }
+    a.show_chosen()
+}
+
+pub fn App.take_fault(mut a: App, path: str, number: u64, move fault: Fault) {
+    if number != a.number { return }
+    a.faults.insert(path.clone(), move fault)
+    a.show_chosen()
+}
+
+/// Takes the list of the folder, or nothing if it can't be read.
+pub fn App.take_list(mut a: App, number: u64, move files: Vec<pic.Entry>) {
+    if number != a.list_number { return }
+    a.files = move files
+    a.listed = true
+    a.drop_changed()
+    a.wants_images = true
+    a.wants_thumbs = true
+    if a.grid && a.place_in_list() is .None { a.choose(if a.files.is_empty() { "" } else { a.files[0].name }) }
+    a.place_cells(true)
+    a.show_chosen()
+}
+
+/// Lets go of images, and of faults, whose files have changed since.
+fn App.drop_changed(mut a: App) {
+    let now: std.Map<str, (u64, i64)> = std.Map.new<str, (u64, i64)>()
+    let paths: Vec<str> = []
+    for l in a.images { paths.push(l.path.clone()) }
+    for (path, _) in a.faults.entries() { paths.push(path.clone()) }
+    for path in paths { if pic.folder(path) == a.folder && pic.find_entry(a.files, pic.base_name(path)) is .Some(i) { now.insert(path.clone(), (a.files[i].size, a.files[i].time)) } }
+    a.images.retain { l => now.lookup(l.path) is .None || now.lookup(l.path) == .Some((l.size, l.time)) }
+    for (path, f) in a.faults.entries() { if now.lookup(path) is .Some(is) && is != (f.size, f.time) { let _ = a.faults.remove(path) } }
+}
+
+// ---- Moving around the folder
+
+fn App.go(mut a: App, i: u64) {
+    a.choose(a.files[i].name)
+    a.show_chosen()
+    if a.grid {
+        a.cells.reveal(i)
+        a.wants_thumbs = true
+    }
+}
+
+fn App.step(mut a: App, back: bool) {
+    if !a.listed || a.name == "" { return }
+    if pic.next_to(a.files, a.name, back) is .Some(i) { a.go(i) } else if !a.grid {
+        a.say_for(a.tr(if back { "First image in the folder" } else { "Last image in the folder" }), false, SHORT_NS)
+    }
+}
+
+/// Moves the choice in the folder view by rows.
+fn App.step_rows(mut a: App, by: i64) {
+    let .Some(i) = a.place_in_list() else { return }
+    let to = i.to_i64() + by * a.cells.columns().to_i64()
+    let last = a.files.len().to_i64() - 1
+    // From a full row above a shorter last one, the end of that one is next.
+    if to > last { to = if by > 1 || i / a.cells.columns() < last.to_u64() / a.cells.columns() { last } else { i.to_i64() } }
+    if to < 0 { to = if by < -1 { i.to_i64() % a.cells.columns().to_i64() } else { i.to_i64() } }
+    a.go(to.to_u64())
+}
+
+fn App.sort(mut a: App, order: pic.Order) {
+    if a.settings.sort == order { return }
+    a.settings.sort = order
+    a.settings_changed()
+    pic.sort_entries(mut a.files, order)
+    // A list that's being made still has the order from before.
+    a.look_folder = true
+    a.wants_images = true
+    a.wants_thumbs = true
+    if a.grid && a.place_in_list() is .Some(i) { a.cells.reveal(i) }
+}
+
+/// Opens the folder view, or the chosen image from there.
+fn App.show_grid(mut a: App, on: bool) {
+    if a.folder == "" || a.grid == on || (!on && a.name == "") { return }
+    a.grid = on
+    a.trying = .None
+    a.held = .None
+    a.adjusting = false
+    a.wants_images = true
+    a.wants_thumbs = true
+    if on {
+        a.on_screen = ""
+        a.place_cells(false)
+        if a.place_in_list() is .Some(i) { a.cells.reveal(i) }
+        a.cells.at = a.cells.to
+    } else { a.show_chosen() }
+}
+
+/// Lays the cells out again after something has changed. With `keep` the chosen one stays in view.
+fn App.place_cells(mut a: App, keep: bool) {
+    let (w, h) = (a.win_w.to_f64(), std.num.max((a.win_h - TOP_H - STATUS_H).to_f64(), 0.0f64))
+    let chosen = a.place_in_list()
+    let was = a.cells
+    a.cells.resize(w, h, a.files.len(), chosen)
+    if keep && was.count == 0u64 && chosen is .Some(i) {
+        a.cells.reveal(i)
+        a.cells.at = a.cells.to
+    }
+    if a.cells != was { a.wants_thumbs = true }
+}
+
+// ---- Edits
+
+/// What the chosen image was changed to, with what's being tried out.
+pub fn App.edit(a: App) -> pic.Edit { a.edit_of(a.path()) }
+
+/// The same for any image. The one that still shows can be another one than the chosen one.
+fn App.edit_of(a: App, path: str) -> pic.Edit {
+    let e = if a.edits.lookup(path) is .Some(h) { h.now() } else { pic.Edit {} }
+    if a.trying is .Some(colors) && path == a.path() { pic.Edit { colors, ..e } } else { e }
+}
+
+pub fn App.can_undo(a: App) -> bool { if a.edits.lookup(a.path()) is .Some(h) { h.can_undo() } else { false } }
+pub fn App.can_redo(a: App) -> bool { if a.edits.lookup(a.path()) is .Some(h) { h.can_redo() } else { false } }
+
+/// How many images have edits that aren't in their files.
+pub fn App.edited_count(a: App) -> u64 {
+    let n: u64 = 0
+    for h in a.edits.values_view() { if !h.now().is_none() { n += 1u64 } }
+    n
+}
+
+/// Changes the history of the chosen image, and shows all of it again if it has another shape then.
+fn App.change(mut a: App, by: |mut pic.History| -> ()) {
+    if !a.is_shown() || a.busy { return }
+    let was = a.edit()
+    let h = a.edits.lookup(a.path()) ?? pic.History {}
+    by(mut h)
+    a.edits.insert(a.path(), move h)
+    a.trying = .None
+    let now = a.edit()
+    if now.turn != was.turn || now.size != was.size { a.show_size() }
+}
+
+/// The size of the image in its file, turned as it is now.
+pub fn App.turned_size(a: App) -> (u64, u64) {
+    let .Some(i) = a.loaded_at(a.on_screen) else { return (0u64, 0u64) }
+    a.edit_of(a.on_screen).turn.size(a.images[i].w, a.images[i].h)
+}
+
+/// The size of the image with its edits.
+pub fn App.edited_size(a: App) -> (u64, u64) {
+    let .Some(i) = a.loaded_at(a.on_screen) else { return (0u64, 0u64) }
+    a.edit_of(a.on_screen).size_of(a.images[i].w, a.images[i].h)
+}
+
+/// A whole number of up to five digits.
+fn whole_number(text: str) -> Option<u64> {
+    let n: u64 = 0
+    if text.len() == 0u64 || text.len() > 5u64 { return .None }
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        n = n * 10u64 + (b - 48u8).to_u64()
+    }
+    .Some(n)
+}
+
+/// The size in the open dialog, if an image can have it.
+pub fn App.size_asked(a: App) -> Option<(u64, u64)> {
+    let .Resize { w, h } = a.dialog else { return .None }
+    let (nw, nh) = (whole_number(w) ?? 0u64, whole_number(h) ?? 0u64)
+    if nw < 1u64 || nh < 1u64 || nw > pic.MAX_SIDE || nh > pic.MAX_SIDE || nw * nh > pic.MAX_PIXELS { .None } else { .Some((nw, nh)) }
+}
+
+/// The other side that goes with one of `n` pixels, for an image that is `of` by `other`.
+fn in_proportion(n: u64, of: u64, other: u64) -> u64 { std.num.max((n * other + of / 2u64) / std.num.max(of, 1u64), 1u64) }
+
+fn App.type_side(mut a: App, move text: str, across: bool) {
+    let .Resize { w, h } = a.dialog.clone() else { return }
+    let (iw, ih) = a.turned_size()
+    if a.keep_sides && whole_number(text) is .Some(n) && n > 0u64 {
+        let other = if across { in_proportion(n, iw, ih) } else { in_proportion(n, ih, iw) }
+        a.dialog = if across { .Resize { w: move text, h: "$other" } } else { .Resize { w: "$other", h: move text } }
+    } else { a.dialog = if across { .Resize { w: move text, h } } else { .Resize { w, h: move text } } }
+}
+
+/// Shows the dialog's numbers in its fields. New ones are all selected, so that typing replaces them.
+fn App.fill_numbers(mut a: App) {
+    let .Resize { w, h } = a.dialog else {
+        a.numbers = NumberFields {}
+        return
+    }
+    fill_field(mut a.numbers.first, w)
+    fill_field(mut a.numbers.second, h)
+}
+
+fn fill_field(mut f: ui.TextField, text: str) {
+    if f.value == text { return }
+    f.set(text)
+    f.select_all()
+}
+
+fn App.edit_number(mut a: App, part: NumberPart, change: ui.FieldChange) {
+    let was = (a.numbers.first.value.clone(), a.numbers.second.value.clone())
+    let _ = match part { .First => a.numbers.first.apply_change(change), .Second => a.numbers.second.apply_change(change) }
+    match part {
+        .First => { if a.numbers.first.value != was.0 { a.type_side(a.numbers.first.value.clone(), true) } }
+        .Second => { if a.numbers.second.value != was.1 { a.type_side(a.numbers.second.value.clone(), false) } }
+    }
+}
+
+// ---- Time and messages
+
+pub fn App.say(mut a: App, move text: str, bad: bool) { a.say_for(move text, bad, if bad { LONG_NS } else { 2u64 * SHORT_NS }) }
+
+fn App.say_for(mut a: App, move text: str, bad: bool, long_ns: u64) { a.notice = .Some(Notice { text: move text, bad, until_ns: a.now_ns + long_ns }) }
+
+pub fn App.tick(mut a: App, now_ns: u64) {
+    let was = a.now_ns
+    a.now_ns = now_ns
+    if was == 0u64 {
+        // A message from before the window opened starts its time now.
+        if a.notice is .Some(n) { a.notice = .Some(Notice { until_ns: n.until_ns + now_ns, ..n.clone() }) }
+        return
+    }
+    if now_ns <= was { return }
+    let seconds = (now_ns - was).to_f64() / 1_000_000_000.0
+    a.view.advance(seconds)
+    a.cells.advance(seconds)
+}
+
+/// Gives the window another size, in points, or another scale.
+pub fn App.resize(mut a: App, w: f32, h: f32, scale: f64) {
+    if a.win_w == w && a.win_h == h && a.scale == scale { return }
+    let first = a.win_w == 0.0
+    a.win_w = w
+    a.win_h = h
+    a.scale = scale
+    let (aw, ah) = a.area()
+    a.view.resize(aw.to_f64(), ah.to_f64())
+    a.place_cells(false)
+    if first || a.full { return }
+    a.settings.width = w.round().to_i64()
+    a.settings.height = h.round().to_i64()
+    a.settings_changed()
+}
+
+/// The size of the area for the image, in screen pixels.
+pub fn App.area(a: App) -> (u64, u64) {
+    let (w, h) = ((a.win_w.to_f64() * a.scale).round(), ((a.win_h - TOP_H - STATUS_H).to_f64() * a.scale).round())
+    (std.num.max(w, 0.0f64).to_u64(), std.num.max(h, 0.0f64).to_u64())
+}
+
+fn App.settings_changed(mut a: App) { a.unsaved_settings_ns = .Some(a.now_ns) }
+
+// ---- Messages
+
+/// Whether a message counts while a file dialog is open. The user can't do anything else then.
+fn Msg.passes_dialog(m: Msg) -> bool { m is .TipDue | .NoticeOver | .Wake | .Up }
+
+/// Changes the state as a message says. The window has the keyboard focus unless a dialog does.
+pub fn update(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if a.asking && !msg.passes_dialog() {
+        if msg is .Escape | .CloseDialog | .Quit { a.stop_asking = true }
+        return
+    }
+    let had_dialog = !(a.dialog is .Closed)
+    if !(msg is .Hover { .. } | .TipDue | .NoticeOver | .Wake | .Move { .. }) { a.tip = .None }
+    match move msg {
+        .Down { button, x, y, clicks } => a.press(button, x.to_f64() * a.scale, y.to_f64() * a.scale, clicks)
+        .Move { x, y } => {
+            let (px, py) = (x.to_f64() * a.scale, y.to_f64() * a.scale)
+            if a.held is .Some((fx, fy)) {
+                a.view.pan(px - fx, py - fy)
+                a.held = .Some((px, py))
+            }
+        }
+        .Up => a.held = .None
+        .Wheel { x, y, steps, zoom } => a.turn_wheel(x.to_f64() * a.scale, y.to_f64() * a.scale, steps, zoom)
+        .Scroll { by } => {
+            a.cells.scroll_to(a.cells.to + by.to_f64())
+            a.wants_thumbs = true
+        }
+        .ScrollTo { at } => {
+            a.cells.scroll_to(at.to_f64() * a.cells.most())
+            a.cells.at = a.cells.to
+            a.wants_thumbs = true
+        }
+        .GridDown { x, y, clicks } => {
+            if a.cells.cell_at(x.to_f64(), y.to_f64()) is .Some(i) {
+                let same = a.files[i].name == a.name
+                a.go(i)
+                if clicks == 2u32 && same { a.show_grid(false) }
+            }
+        }
+
+        .Step { back } => a.step(back)
+        .Ends { last } => { if !a.files.is_empty() { a.go(if last { a.files.len() - 1u64 } else { 0u64 }) } }
+        .Arrow { dx, dy } => { if dx != 0 { a.step(dx < 0) } else if a.grid { a.step_rows(dy) } }
+        .Page { back } => {
+            let rows = a.cells.page().to_i64()
+            if a.grid { a.step_rows(if back { -rows } else { rows }) }
+        }
+        .OpenChosen => a.show_grid(false)
+        .ToggleGrid => a.show_grid(!a.grid)
+        .Sort { order } => a.sort(order)
+
+        .Zoom { steps } => { if a.is_shown() { a.view.step_zoom(steps, a.view.w * 0.5, a.view.h * 0.5) } }
+        .Fit => { if a.is_shown() { a.view.ease_fit() } }
+        .ActualSize => { if a.is_shown() { a.view.ease_zoom(1.0, a.view.w * 0.5, a.view.h * 0.5) } }
+        .Fullscreen => a.toggle_full(mut cmds)
+        .Escape => { if a.full { a.toggle_full(mut cmds) } else if !a.grid { a.show_grid(true) } }
+
+        .Turn { right } => a.change { mut h => h.push(h.now().with_turn(if right { h.now().turn.right() } else { h.now().turn.left() })) }
+        .Flip { across } => a.change { mut h => h.push(h.now().with_turn(h.now().turn.flipped(across))) }
+        .ToggleGrey => a.change { mut h =>
+            let e = h.now()
+            h.push(pic.Edit { colors: pic.Colors { grey: !e.colors.grey, ..e.colors }, ..e })
+        }
+        .ToggleAdjust => { if a.adjusting || a.is_shown() { a.adjusting = !a.adjusting; a.trying = .None } }
+        .Slide { gamma, value, done } => {
+            if a.is_shown() && !a.busy {
+                let was = a.edit().colors
+                let colors = if gamma { pic.Colors { gamma: value, ..was } } else { pic.Colors { stops: value, ..was } }
+                if done { a.set_colors(colors) } else { a.trying = .Some(colors) }
+            }
+        }
+        .ResetColors => a.set_colors(pic.Colors { grey: a.edit().colors.grey })
+        .OpenResize => {
+            if a.is_shown() && !a.busy {
+                let (w, h) = a.edited_size()
+                a.dialog = .Resize { w: "$w", h: "$h" }
+            }
+        }
+        .EditNumber { part, change } => a.edit_number(part, change)
+        .Percent { part } => {
+            let (w, h) = a.turned_size()
+            a.dialog = .Resize { w: "${std.num.max((w * part + 50u64) / 100u64, 1u64)}", h: "${std.num.max((h * part + 50u64) / 100u64, 1u64)}" }
+        }
+        .SetKeepSides { on } => {
+            a.keep_sides = on
+            if on && a.dialog is .Resize { w, .. } { a.type_side(w.clone(), true) }
+        }
+        .Resize => {
+            if a.size_asked() is .Some((w, h)) && a.loaded_at(a.on_screen) is .Some(i) {
+                let (iw, ih) = (a.images[i].w, a.images[i].h)
+                a.dialog = .Closed
+                a.change { mut e => e.push(e.now().with_size(w, h, iw, ih)) }
+            }
+        }
+        .Undo => a.change { mut h => h.undo() }
+        .Redo => a.change { mut h => h.redo() }
+        .Revert => a.change { mut h => h.push(pic.Edit {}) }
+
+        .Open => a.job = .Some(.Open)
+        .Save => a.start(.Save)
+        .SaveAs => a.start(.SaveAs)
+        .Copy => a.start(.Copy)
+        .HandOver => a.start(.HandOver)
+        .Delete => { if a.name != "" && !a.busy && (a.grid || a.is_shown() || a.faults.contains(a.path())) { a.dialog = .Delete { path: a.path() } } }
+        .Quit => { if a.busy { a.leaving = true } else { a.want_to_quit() } }
+        .Agree => {
+            let asked = std.mem.replace(mut a.dialog, .Closed)
+            match asked {
+                .Replace { path } | .Overwrite { path } => a.start(.WriteOver { path: path.clone() })
+                .Delete { path } => a.start(.Delete { path: path.clone() })
+                .Quit => a.quit = true
+                _ => ()
+            }
+        }
+
+        .OpenMenu { menu } => a.menu = menu
+        .Pick { group, item } => {
+            let groups = menu_groups(a)
+            a.menu = .Closed
+            if group < groups.len() && item < groups[group].len() && groups[group][item].enabled { cmds.send(groups[group][item].msg.clone()) }
+        }
+        .Show { dialog } => a.dialog = move dialog
+        .CloseDialog => a.dialog = .Closed
+        .SetLanguage { language } => {
+            a.set_language(language)
+            a.settings_changed()
+        }
+        .Hover { text, keys, x, y, below } => {
+            if !(a.tip is .Some(t) && t.text == text) { a.tip = .Some(Tip { text, keys, x, y, below, since_ns: a.now_ns, open: false }) }
+        }
+        .Unhover => a.tip = .None
+        .TipDue => { if a.tip is .Some(t) { a.tip = .Some(Tip { open: true, ..t.clone() }) } }
+        .NoticeOver => a.notice = .None
+        .Wake => ()
+    }
+    a.fill_numbers()
+    let wants_keys = a.dialog is .Resize { .. }
+    if wants_keys && !a.numbers_ready {
+        a.numbers.first.select_all()
+        cmds.focus(width_id())
+    } else if had_dialog && a.dialog is .Closed { cmds.focus(area_id()) }
+    a.numbers_ready = wants_keys
+}
+
+/// Quits if nothing would be lost. Otherwise only the question's own button does it, however often the window is closed.
+fn App.want_to_quit(mut a: App) { if a.edited_count() > 0u64 { a.dialog = .Quit } else { a.quit = true } }
+
+/// The worker is done. If the user wanted to quit meanwhile, it's time for that now, but not before they have seen what went wrong.
+fn App.set_done(mut a: App, good: bool) {
+    a.busy = false
+    if std.mem.replace(mut a.leaving, false) && good { a.want_to_quit() }
+}
+
+/// Leaves something for the main loop that only one worker does at a time.
+fn App.start(mut a: App, move job: Job) {
+    if a.busy { return a.say(a.tr("The last change is still being written."), false) }
+    a.job = .Some(move job)
+}
+
+fn App.toggle_full(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    a.full = !a.full
+    cmds.fullscreen()
+}
+
+fn App.set_colors(mut a: App, colors: pic.Colors) { a.change { mut h => h.push(pic.Edit { colors, ..h.now() }) } }
+
+fn App.press(mut a: App, button: ui.Button, x: f64, y: f64, clicks: u32) {
+    if !a.is_shown() || !(button is .Left | .Middle) { return }
+    if clicks == 2u32 && button is .Left {
+        a.held = .None
+        // An image that's all in view at its own size already can still be looked at more closely.
+        if !a.view.fitted { a.view.ease_fit() } else { a.view.ease_zoom(if a.view.to.zoom < 1.0 { 1.0 } else { 2.0 }, x, y) }
+    } else if !a.view.fitted { a.held = .Some((x, y)) }
+}
+
+/// The wheel goes through the folder while all of the image is in view, and zooms otherwise.
+fn App.turn_wheel(mut a: App, x: f64, y: f64, steps: f32, zoom: bool) {
+    if a.held is .Some(_) { return }
+    let still = a.zoomed_ns != 0u64 && a.now_ns < a.zoomed_ns + ZOOMING_NS
+    if a.is_shown() && (zoom || still || !a.view.fitted) {
+        a.zoomed_ns = a.now_ns
+        a.wheel = 0.0
+        a.view.step_zoom(steps.to_f64(), x, y)
+        return
+    }
+    a.wheel += steps
+    while a.wheel.abs() >= 1.0 {
+        let back = a.wheel > 0.0
+        a.wheel += if back { -1.0f32 } else { 1.0f32 }
+        a.step(back)
+    }
+}

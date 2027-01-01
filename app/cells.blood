@@ -1,0 +1,84 @@
+/// The folder view: a small picture of each image with its name.
+namespace bloodimg
+
+fn grid_area(mut v: ui.View<Msg>, a: App) {
+    let g = a.cells
+    let (first, end) = g.rows_at(g.at)
+    let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BACKDROP, 1.0)), clip_children: true })
+    v.stack("area", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        v.describe_label(a.tr("Folder view"))
+        if a.files.is_empty() {
+            v.col("message", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("text", a.tr(if a.listed { "There are no images in this folder." } else { "Loading…" }), text_style(mut v, 13.0, ui.FACE_REGULAR, ink().muted)) }
+        } else {
+            let sides = v.style(ui.Style { pad: ui.Insets { left: pic.GRID_PAD.to_f32(), top: 0.0, right: pic.GRID_BAR.to_f32(), bottom: 0.0 } })
+            let top = (pic.GRID_PAD + first.to_f64() * pic.CELL_H - g.at).to_f32()
+            v.list("rows", ui.Box { style: sides, w: .Fill, h: .Fill }, ui.ListAt { first, end, anchor: first, top, sticky: .None, count: g.rows() }) { mut v =>
+                for row in first..end {
+                    v.row_ix(row, ui.Box { w: .Fill, h: .Fixed { pt: pic.CELL_H.to_f32() } }) { mut v =>
+                        for i in row * g.columns()..std.num.min((row + 1u64) * g.columns(), g.count) { cell(mut v, a, i, g.column_w().to_f32()) }
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e =>
+        let (x, y) = (e.x, e.y)
+        match move e.kind {
+            .Down { button, clicks } => if button is .Left { .Send(Msg.GridDown { x, y, clicks }) } else { .Pass }
+            .Wheel { dx: _, dy, precise } => .Send(Msg.Scroll { by: if precise { dy } else { -wheel_steps(dy, false) * SCROLL_STEP } })
+            _ => .Pass
+        }
+    }
+}
+
+fn cell(mut v: ui.View<Msg>, a: App, i: u64, wide: f32) {
+    let t = ink()
+    let name = a.files[i].name
+    let on = name == a.name
+    let box = pic.CELL_PICTURE.to_f32()
+    let around = (wide - pic.CELL_W.to_f32()) * 0.5
+    v.col_ix(i, ui.Box { w: .Fixed { pt: wide }, h: .Fill, pad: ui.Insets { left: around, top: 0.0, right: around, bottom: 0.0 } }) { mut v =>
+        let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on { t.border } else { ui.Color.clear() }), hover_bg: .Some(if on { t.border } else { hover_ink() }), pad: ui.Insets.xy(8.0, 8.0) })
+        v.col("card", ui.Box { style: st, w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            v.col("box", ui.Box { w: .Fixed { pt: box }, h: .Fixed { pt: box }, align: .Center, justify: .Center }) { mut v =>
+                let none = if a.thumbs.lookup(name) is .Some(p) {
+                    if p.image.is_none() { true } else {
+                        // Small ones aren't made larger.
+                        let by = std.num.min(std.num.min(box / p.w, box / p.h), 1.0f32)
+                        v.image_styled("picture", ui.Size { w: p.w * by, h: p.h * by }, p.image, v.style(ui.Style { radius: 3.0 }))
+                        false
+                    }
+                } else { false }
+                if none { v.text("none", "?", text_style(mut v, 22.0, ui.FACE_REGULAR, t.muted)) }
+            }
+            let font = ui.Font.aligned(11.5, ui.FACE_REGULAR, .Center)
+            v.text_box("name", cut_text(mut v, name, font, box), .Fixed { pt: box }, .Hug, v.style(ui.Style { font, color: .Some(if on { t.text } else { t.muted }) }))
+        }
+    }
+}
+
+/// How much of the folder is in view and where. It can be dragged.
+fn scroll_layer(mut v: ui.View<Msg>, a: App) {
+    let g = a.cells
+    let room = g.h.to_f32()
+    let tall = std.num.max(room * (g.h / g.tall()).to_f32(), 32.0f32)
+    let down = (room - tall) * (g.at / g.most()).to_f32()
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: std.num.max(a.win_w - pic.GRID_BAR.to_f32(), 0.0f32), top: TOP_H, right: 0.0, bottom: STATUS_H } })
+    v.col("scroll", ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        v.stack("bar", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: true }), w: .Fill, h: .Fill }) { mut v =>
+            v.rect("hit", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fill, h: .Fill })
+            v.decorative()
+            v.on_drag { e =>
+                match e.kind {
+                    .Cancel => .None
+                    _ => .Some(Msg.ScrollTo { at: std.num.clamp((e.y - e.rect.y - tall * 0.5) / std.num.max(room - tall, 1.0f32), 0.0f32, 1.0f32) })
+                }
+            }
+            v.col("track", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, top: down, right: 4.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.rect("thumb", ui.Box { style: v.style(ui.Style { corners: .Capsule, bg: .Some(edge_ink()) }), w: .Fill, h: .Fixed { pt: tall } })
+            }
+        }
+    }
+}

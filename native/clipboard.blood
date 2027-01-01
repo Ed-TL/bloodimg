@@ -1,0 +1,13 @@
+/// Copies of images on the clipboard, which all programs share.
+namespace native
+
+pub extern service ClipboardCalls {
+    fn put(png: [u8], dib: [u8]) -> i32 = "native_clipboard_put"
+}
+
+/// Puts an image on the clipboard as a PNG file, and as a bitmap without the header of its file for programs that don't read
+/// PNG. The bitmap can be empty. False if the desktop doesn't take it.
+pub fn copy_image(png: [u8], dib: [u8]) -> bool needs { ClipboardCalls } { ClipboardCalls.put(png, dib) != 0 }
+
+/// Whether programs here want the bitmap as well. On Linux they all read PNG.
+pub fn wants_bitmap() -> bool { std.os.target() is .Windows }

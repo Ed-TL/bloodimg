@@ -1,0 +1,135 @@
+/// The Finnish texts of the interface. Each line has the English text as the code has it, and the Finnish one after the bar.
+/// `{}` stands for a number or a name, and there must be as many of them, in the same order. A test tells if one is missing.
+/// The terms are vkimg's and bloodpix's.
+namespace bloodimg
+
+const FINNISH: str = """
+# Menus
+File | Tiedosto
+Edit | Muokkaa
+View | Näytä
+Help | Ohje
+Open… | Avaa…
+Save | Tallenna
+Save as… | Tallenna nimellä…
+Edit in bloodpix | Muokkaa bloodpixissä
+Move to the trash… | Siirrä roskakoriin…
+Quit | Lopeta
+Undo | Kumoa
+Redo | Tee uudelleen
+Copy image | Kopioi kuva
+Rotate right | Käännä oikealle
+Rotate left | Käännä vasemmalle
+Flip horizontally | Peilaa vaakasuunnassa
+Flip vertically | Peilaa pystysuunnassa
+Greyscale | Harmaasävy
+Brightness and gamma… | Kirkkaus ja gamma…
+Resize… | Muuta kokoa…
+Revert to the original | Palauta alkuperäinen
+Folder view | Kansionäkymä
+Sort by name | Järjestä nimen mukaan
+Sort by date | Järjestä päiväyksen mukaan
+Sort by size | Järjestä koon mukaan
+Next image | Seuraava kuva
+Previous image | Edellinen kuva
+First image | Ensimmäinen kuva
+Last image | Viimeinen kuva
+Zoom in | Lähennä
+Zoom out | Loitonna
+Fit to window | Sovita ikkunaan
+Actual size | Todellinen koko
+Full screen | Koko näyttö
+Language of the system | Järjestelmän kieli
+Keyboard shortcuts | Pikanäppäimet
+About bloodimg | Tietoja bloodimg:stä
+# The window
+Image | Kuva
+Edited | Muokattu
+Loading… | Ladataan…
+There are no images in this folder. | Tässä kansiossa ei ole kuvia.
+Open an image with Ctrl+O. | Avaa kuva näppäimillä Ctrl+O.
+Choose the file in the other window. Esc cancels. | Valitse tiedosto toisessa ikkunassa. Esc peruuttaa.
+{} B | {} t
+{}.{} kB | {},{} kt
+{}.{} MB | {},{} Mt
+{}.{} GB | {},{} Gt
+First image in the folder | Kansion ensimmäinen kuva
+Last image in the folder | Kansion viimeinen kuva
+# Dialogs
+Brightness and gamma | Kirkkaus ja gamma
+Brightness | Kirkkaus
+Gamma | Gamma
+Reset | Palauta
+Close | Sulje
+Cancel | Peruuta
+Replace | Korvaa
+Move | Siirrä
+Resize | Muuta kokoa
+Resize the image | Muuta kuvan kokoa
+Width | Leveys
+Height | Korkeus
+Keep the proportions | Säilytä mittasuhteet
+The original is {} × {}. | Alkuperäinen on {} × {}.
+Each side has to be {} to {}, and all of it at most {} million pixels. | Kummankin sivun pitää olla {}–{} ja koko kuvan enintään {} miljoonaa pikseliä.
+Save the edits into this file? | Tallennetaanko muokkaukset tähän tiedostoon?
+The image in it now is replaced. What the camera wrote, such as the date, isn't kept. | Siinä nyt oleva kuva korvataan. Kameran kirjoittamat tiedot, kuten päiväys, eivät säily.
+JPEG is compressed again with quality {}, which loses a little detail. | JPEG pakataan uudelleen laadulla {}, jolloin hieman yksityiskohtia häviää.
+Replace this file? | Korvataanko tämä tiedosto?
+What's in it now would be lost. | Sen nykyinen sisältö menetettäisiin.
+Move this file to the trash? | Siirretäänkö tämä tiedosto roskakoriin?
+Its edits haven't been saved and would be lost. | Sen muokkauksia ei ole tallennettu, ja ne menetettäisiin.
+Quit without saving? | Lopetetaanko tallentamatta?
+One image has edits that haven't been saved. | Yhden kuvan muokkauksia ei ole tallennettu.
+{} images have edits that haven't been saved. | {} kuvan muokkauksia ei ole tallennettu.
+Version | Versio
+Settings | Asetukset
+A fast and simple image viewer, which is vkimg written in Blood. | Nopea ja pelkistetty kuvankatselin: vkimg kirjoitettuna Bloodilla.
+# What the keys do
+Previous and next image, also with the wheel | Edellinen ja seuraava kuva, myös rullalla
+First and last image | Ensimmäinen ja viimeinen kuva
+Zoom in and out, also with Ctrl and the wheel | Lähennä ja loitonna, myös Ctrl ja rulla
+Fit to window, actual size | Sovita ikkunaan, todellinen koko
+Rotate right, and left with Shift | Käännä oikealle, Shiftin kanssa vasemmalle
+Undo and redo | Kumoa ja tee uudelleen
+Save, and save as with Shift | Tallenna, Shiftin kanssa tallenna nimellä
+Move to the trash | Siirrä roskakoriin
+Open an image | Avaa kuva
+These shortcuts | Nämä pikanäppäimet
+Choose another image | Valitse toinen kuva
+A screen up or down | Ruudullinen ylös tai alas
+Open the chosen image | Avaa valittu kuva
+# File dialogs
+Images | Kuvat
+All files | Kaikki tiedostot
+PNG image | PNG-kuva
+JPEG image | JPEG-kuva
+BMP image | BMP-kuva
+Save the image as | Tallenna kuva nimellä
+The file dialog didn't open. | Tiedostoikkuna ei auennut.
+# What's been done, and what went wrong
+Copying… | Kopioidaan…
+Saving… | Tallennetaan…
+Opening… | Avataan…
+Saved {} | Tallennettu: {}
+Copied to the clipboard | Kopioitu leikepöydälle
+Moved {} to the trash | Siirretty roskakoriin: {}
+Opened in {}. | Avattu ohjelmassa {}.
+A copy is open in {}. | Kopio on auki ohjelmassa {}.
+There are no edits to save. | Ei tallennettavia muokkauksia.
+The last change is still being written. | Edellistä muutosta kirjoitetaan vielä.
+{} didn't open. | {} ei auennut.
+{} wasn't saved. | {} jäi tallentamatta.
+{} can't be moved to the trash. | Tiedostoa {} ei voi siirtää roskakoriin.
+{} can't be started. The settings say where it is. | Ohjelmaa {} ei voi käynnistää. Sen paikka on asetuksissa.
+The image wasn't copied. | Kuvaa ei kopioitu.
+The desktop doesn't take images. | Työpöytä ei ota vastaan kuvia.
+The settings can't be saved. | Asetuksia ei voi tallentaa.
+The file isn't there. | Tiedostoa ei ole.
+The file can't be read. | Tiedostoa ei voi lukea.
+The image is too large. | Kuva on liian suuri.
+This kind of image isn't supported. | Tällaisia kuvia ei tueta.
+The image file is damaged, or not an image. | Kuvatiedosto on vioittunut tai ei ole kuva.
+The image could not be written in this format. | Kuvaa ei voitu kirjoittaa tässä muodossa.
+A file with that name is there already. | Samanniminen tiedosto on jo olemassa.
+The file can't be written. | Tiedostoon ei voi kirjoittaa.
+"""

@@ -1,0 +1,195 @@
+/// The settings, in a file like vkimg's that people can edit too. What's in it besides these stays as it is.
+namespace bloodimg
+
+@derive(Eq, Show)
+pub struct Settings {
+    sort: pic.Order = .Name
+    language: Language = .System
+    /// The size of the window in points. 0 by 0 is the usual one.
+    width: i64 = 0
+    height: i64 = 0
+    jpeg_quality: i64 = 92
+    /// The program that images are handed to for editing.
+    editor: str = "bloodpix"
+}
+
+priv const MOST_SETTINGS: u64 = 1_000_000u64
+priv const LEAST_WINDOW: i64 = 200
+priv const MOST_WINDOW: i64 = 16384
+
+fn order_code(o: pic.Order) -> str { match o { .Name => "name", .Date => "date", .Size => "size" } }
+
+/// One setting as the file has it: its part, its name, its value, and what's said after that in a new file.
+priv struct Line { part: str, key: str, value: str, note: str = "" }
+
+priv fn Settings.lines(s: Settings) -> Vec<Line> {
+    [
+        Line { part: "view", key: "sort", value: quoted(order_code(s.sort)), note: "\"name\", \"date\" or \"size\"" },
+        Line { part: "view", key: "language", value: quoted(s.language.code()), note: "\"system\" (the language of the system), \"en\" (English) or \"fi\" (Finnish)" },
+        Line { part: "window", key: "width", value: "${s.width}" },
+        Line { part: "window", key: "height", value: "${s.height}" },
+        Line { part: "save", key: "jpeg_quality", value: "${s.jpeg_quality}", note: "1 to 100" },
+        Line { part: "tools", key: "bloodpix", value: quoted(s.editor), note: "a path, or the name of a program" },
+    ]
+}
+
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// The value in a line like `key = value   # note`. Strings come without their quotes.
+priv fn value_in(line: str) -> str {
+    let at: u64 = 0
+    while at < line.len() && line.byte(at) != 61u8 { at += 1u64 }
+    if at == line.len() { return "" }
+    let rest = line[at + 1u64..line.len()].trim()
+    if rest == "" { return "" }
+    let quote = rest.byte(0u64)
+    let out: Vec<u8> = []
+    if quote != 34u8 && quote != 39u8 {
+        for i in 0u64..rest.len() {
+            if rest.byte(i) == 35u8 { break }
+            out.push(rest.byte(i))
+        }
+        return std.text.from_utf8_lossy(out).trim()
+    }
+    let i: u64 = 1
+    while i < rest.len() && rest.byte(i) != quote {
+        // Only strings in double quotes have escapes.
+        if quote == 34u8 && rest.byte(i) == 92u8 && i + 1u64 < rest.len() { i += 1u64 }
+        out.push(rest.byte(i))
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The key of a line like `key = value`.
+priv fn key_of(line: str) -> str {
+    let t = line.trim()
+    if t.starts_with("#") { return "" }
+    let end: u64 = 0
+    while end < t.len() && t.byte(end) != 61u8 { end += 1u64 }
+    if end == t.len() { "" } else { bare(t[0u64..end]) }
+}
+
+/// A name in the settings without the spaces and quotes that can be around it.
+priv fn bare(name: str) -> str {
+    let t = name.trim()
+    if t.len() >= 2u64 && t.starts_with("\"") && t.ends_with("\"") { t[1u64..t.len() - 1u64].clone() } else { t }
+}
+
+/// The name of the part of the settings that this line starts, or else `was`.
+priv fn part_at(line: str, was: str) -> str {
+    let t = line.trim()
+    if !t.starts_with("[") { return was.clone() }
+    let end: u64 = 0
+    while end < t.len() && t.byte(end) != 93u8 { end += 1u64 }
+    bare(t[1u64..end])
+}
+
+priv fn number_in(text: str, low: i64, high: i64) -> Option<i64> {
+    let n: i64 = 0
+    if text == "" || text.len() > 9u64 { return .None }
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        n = n * 10 + (b - 48u8).to_i64()
+    }
+    if n < low || n > high { .None } else { .Some(n) }
+}
+
+/// Reads the settings. What's missing or makes no sense is as usual.
+pub fn Settings.from_text(text: str) -> Settings {
+    let s = Settings {}
+    let part = ""
+    for line in text.lines() {
+        part = part_at(line, part)
+        let value = value_in(line)
+        match "$part.${key_of(line)}" {
+            "view.sort" => { for o in [pic.Order.Name, pic.Order.Date, pic.Order.Size] { if order_code(o) == value { s.sort = o } } }
+            "view.language" => { for l in [Language.System, Language.English, Language.Finnish] { if l.code() == value { s.language = l } } }
+            "window.width" => s.width = number_in(value, LEAST_WINDOW, MOST_WINDOW) ?? 0i64
+            "window.height" => s.height = number_in(value, LEAST_WINDOW, MOST_WINDOW) ?? 0i64
+            "save.jpeg_quality" => s.jpeg_quality = number_in(value, 1, 100) ?? s.jpeg_quality
+            "tools.bloodpix" => { if value != "" { s.editor = value } }
+            _ => ()
+        }
+    }
+    s
+}
+
+/// The text of the settings file with these in it. Lines that say the same already stay, and so does everything else.
+pub fn Settings.into_text(s: Settings, was: str) -> str {
+    let end = if was.contains("\r\n") { "\r\n" } else { "\n" }
+    let out: Vec<str> = []
+    for line in was.lines() { out.push(line.clone()) }
+    for l in s.lines() {
+        let part = ""
+        let (own, last): (Option<u64>, Option<u64>) = (.None, .None)
+        for i in 0u64..out.len() {
+            part = part_at(out[i], part)
+            if part != l.part { continue }
+            if out[i].trim() != "" { last = .Some(i) }
+            if own is .None && key_of(out[i]) == l.key { own = .Some(i) }
+        }
+        if own is .Some(i) {
+            if value_in(out[i]) != value_in("x = ${l.value}") { out[i] = "${l.key} = ${l.value}${note_in(out[i])}" }
+            continue
+        }
+        let line = "${l.key} = ${l.value}${if l.note == "" { "" } else { "   # ${l.note}" }}"
+        if last is .Some(i) { out.insert(i + 1u64, line) ?? () } else {
+            while !out.is_empty() && out[out.len() - 1u64].trim() == "" { out.truncate(out.len() - 1u64) }
+            if !out.is_empty() { out.push("") }
+            out.push("[${l.part}]")
+            out.push(line)
+        }
+    }
+    let text = ""
+    for line in out { text.push("$line$end") }
+    text
+}
+
+/// What's said after the value, with the spaces before it.
+priv fn note_in(line: str) -> str {
+    let (quote, i) = (0u8, 0u64)
+    while i < line.len() {
+        let b = line.byte(i)
+        if quote != 0u8 {
+            if b == 92u8 && quote == 34u8 { i += 1u64 } else if b == quote { quote = 0u8 }
+        } else if b == 34u8 || b == 39u8 { quote = b } else if b == 35u8 {
+            let from = i
+            while from > 0u64 && line.byte(from - 1u64) == 32u8 { from -= 1u64 }
+            return line[from..line.len()].clone()
+        }
+        i += 1u64
+    }
+    ""
+}
+
+/// The settings on the disk. Empty if there are none yet, and nothing if they can't be read.
+fn read_settings(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, MOST_SETTINGS)? } catch { e => return if e.kind is .NotFound { .Some("") } else { .None } }
+    try { Option<str>.Some(bytes.to_str()?) } catch { _ => .None }
+}
+
+/// Takes the settings in `path`, which is where they're kept from now on.
+pub fn App.load_settings(mut a: App, path: str) needs { std.sys.Fs } {
+    a.settings_path = path.clone()
+    a.settings = Settings.from_text(read_settings(path) ?? "")
+    let language = a.settings.language
+    a.set_language(language)
+}
+
+/// Writes the settings. Somebody can have changed the rest, so the file is read again first.
+pub fn App.save_settings(mut a: App) needs { std.sys.Fs } {
+    a.unsaved_settings_ns = .None
+    if a.settings_path == "" { return }
+    let done = false
+    if read_settings(a.settings_path) is .Some(was) {
+        let now = a.settings.into_text(was)
+        done = now == was || (try {
+            std.sys.Fs.make_dir_all(pic.folder(a.settings_path))?
+            std.sys.Fs.write_durable(a.settings_path, std.bytes.of_str(now), .Stable)?
+            true
+        } catch { _ => false })
+    }
+    if !done { a.say(a.tr("The settings can't be saved."), true) }
+}

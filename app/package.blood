@@ -1,0 +1,19 @@
+/// `bloodimg`: the viewer's window.
+Package {
+    name: "bloodimg"
+    src: "."
+    entry: "bloodimg.main"
+    deps: [
+        Dep { name: "pic" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "native", allow_ffi: true, caps: [.Process] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+    ]
+    caps: [.Stdio, .Env, .Fs, .Clock, .Scheduler, .Process]
+    test_caps: [.Fs, .Scheduler]
+    windows: Windows { icon: "icon/icon.ico", product: "bloodimg", description: "bloodimg image viewer" }
+    // Windows opens no console for it.
+    ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
+}

@@ -1,0 +1,58 @@
+namespace pic
+
+fn files(names: [str]) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for n in names { out.push(Entry { name: n.clone(), size: 0, time: 0 }) }
+    out
+}
+
+fn named(entries: [Entry]) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in entries { out.push(e.name.clone()) }
+    out
+}
+
+test "numbers in names count as numbers and case doesn't matter" {
+    assert compare_names("IMG 2.jpg", "IMG 10.jpg") == .Less
+    assert compare_names("img 10", "IMG 9") == .Greater
+    assert compare_names("a.png", "B.png") == .Less
+    assert compare_names("photo01", "photo2") == .Less
+    assert compare_names("photo01", "photo1") != .Equal
+    assert compare_names("photo007x", "photo7y") == .Less
+    assert compare_names("abc", "abcd") == .Less
+    assert compare_names("same", "same") == .Equal
+    assert compare_names("0", "00") != .Equal
+    assert compare_names("99999999999999999999999", "100000000000000000000000") == .Less
+}
+
+test "images are known by their names" {
+    for n in ["photo.JPG", "photo.jpeg", "shot.png", "old.Bmp", "a.webp", "b.gif"] { assert is_image(n) }
+    for n in ["clip.mp4", "notes.txt", "png", "archive.png.zip", "", ".png"] { assert !is_image(n) }
+    assert Kind.of("a.JPEG") == .Some(.Jpeg) && Kind.of("a.b.png") == .Some(.Png) && Kind.of("a.bmp") == .Some(.Bmp) && Kind.of("a.gif") is .None && Kind.of("png") is .None
+}
+
+test "files are sorted each way" {
+    let e = files(["IMG 10.jpg", "b.png", "IMG 2.png", "a.png"])
+    sort_entries(mut e, .Name)
+    assert named(e) == ["a.png", "b.png", "IMG 2.png", "IMG 10.jpg"].to_vec()
+    e[0].time = 5
+    e[3].time = -5
+    e[1].size = 9
+    e[2].size = 9
+    sort_entries(mut e, .Date)
+    assert named(e) == ["IMG 10.jpg", "b.png", "IMG 2.png", "a.png"].to_vec()
+    sort_entries(mut e, .Size)
+    assert named(e) == ["a.png", "IMG 10.jpg", "b.png", "IMG 2.png"].to_vec()
+}
+
+test "the next file is found also from one that's gone" {
+    let e = files(["img 1.bmp", "IMG 2.png", "IMG 10.jpg", "Zebra.JPEG"])
+    assert next_to(e, "IMG 2.png", false) == .Some(2) && next_to(e, "IMG 2.png", true) == .Some(0)
+    assert next_to(e, "Zebra.JPEG", false) is .None && next_to(e, "img 1.bmp", true) is .None
+    assert next_to(e, "IMG 5.png", false) == .Some(2) && next_to(e, "IMG 5.png", true) == .Some(1)
+    assert next_to(e, "a", true) is .None && next_to(e, "zz", false) is .None
+    assert next_to([], "x.png", false) is .None
+    // In another order the file's own place counts, not its name.
+    let d = files(["b", "a", "c"])
+    assert next_to(d, "a", false) == .Some(2) && next_to(d, "a", true) == .Some(0)
+}

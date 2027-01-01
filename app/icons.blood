@@ -1,0 +1,90 @@
+/// The icons, drawn as strokes on a 20 by 20 point grid so that they share one weight.
+namespace bloodimg
+
+pub const ICON_PT: f32 = 20.0
+
+@derive(Copy, Eq, Show)
+pub enum Icon {
+    Turn { right: bool }
+    Flip { across: bool }
+    Undo, Redo
+    Plus, Minus, Close, Fit
+    Grid, Colors
+    Next { back: bool }
+}
+
+const ICON_WIDTH: f32 = 1.5
+
+/// Draws with one stroke style.
+struct Pen { st: ui.canvas.StrokeStyle }
+
+fn at(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// Joins the points, and the last one to the first if `closed`.
+fn Pen.path(p: Pen, mut c: ui.canvas.Ctx, pts: [(f32, f32)], closed: bool) {
+    for i in 1u64..pts.len { c.line(at(pts[i - 1u64].0, pts[i - 1u64].1), at(pts[i].0, pts[i].1), p.st) }
+    if closed { c.line(at(pts[pts.len - 1u64].0, pts[pts.len - 1u64].1), at(pts[0].0, pts[0].1), p.st) }
+}
+
+fn Pen.circle(p: Pen, mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32) { c.arc(at(x, y), r, 0.0, motion.TAU, p.st) }
+
+fn draw_icon(mut v: ui.View<Msg>, icon: Icon, ink: ui.Color) {
+    v.canvas_static("icon", ui.Size { w: ICON_PT, h: ICON_PT }) { mut c =>
+        let p = Pen { st: ui.canvas.StrokeStyle { width: ICON_WIDTH, ink, caps: ui.CAP_ROUND } }
+        match icon {
+            .Turn { right } => {
+                // Most of a circle, with an arrow where it ends.
+                let side: f32 = if right { 1.0 } else { -1.0 }
+                if right { c.arc(at(10.0, 10.5), 5.8, motion.TAU * 0.02, motion.TAU * 0.8, p.st) } else { c.arc(at(10.0, 10.5), 5.8, motion.TAU * 0.7, motion.TAU * 1.48, p.st) }
+                p.path(mut c, [(10.0 + side * 2.2, 2.0), (10.0 + side * 2.2, 5.3), (10.0 - side * 1.2, 6.0)], false)
+            }
+            .Grid => { for x in [3.8f32, 11.2f32] { for y in [3.8f32, 11.2f32] { p.path(mut c, [(x, y), (x + 5.0, y), (x + 5.0, y + 5.0), (x, y + 5.0)], true) } } }
+            .Colors => {
+                // A sun.
+                p.circle(mut c, 10.0, 10.0, 3.2)
+                for k in 0u64..8u64 {
+                    let turn = motion.TAU * k.to_f32() / 8.0
+                    p.path(mut c, [(10.0 + turn.cos() * 5.6, 10.0 + turn.sin() * 5.6), (10.0 + turn.cos() * 7.4, 10.0 + turn.sin() * 7.4)], false)
+                }
+            }
+            .Flip { across } => {
+                // The halves on both sides of the line it turns over.
+                for side in [-1.0f32, 1.0f32] {
+                    let (a, b) = (10.0 + side * 2.0, 10.0 + side * 7.0)
+                    if across { p.path(mut c, [(a, 4.0), (a, 15.5), (b, 15.5)], true) } else { p.path(mut c, [(4.5, a), (16.0, a), (4.5, b)], true) }
+                }
+            }
+            .Undo => {
+                p.path(mut c, [(7.0, 4.5), (3.8, 7.7), (7.0, 10.9)], false)
+                p.path(mut c, [(4.0, 7.7), (12.2, 7.7)], false)
+                c.arc(at(12.2, 11.6), 3.9, -motion.TAU / 4.0, motion.TAU / 4.0, p.st)
+                p.path(mut c, [(12.2, 15.5), (8.0, 15.5)], false)
+            }
+            .Redo => {
+                p.path(mut c, [(13.0, 4.5), (16.2, 7.7), (13.0, 10.9)], false)
+                p.path(mut c, [(16.0, 7.7), (7.8, 7.7)], false)
+                c.arc(at(7.8, 11.6), 3.9, motion.TAU / 4.0, motion.TAU * 0.75, p.st)
+                p.path(mut c, [(7.8, 15.5), (12.0, 15.5)], false)
+            }
+            .Plus => {
+                p.path(mut c, [(10.0, 5.0), (10.0, 15.0)], false)
+                p.path(mut c, [(5.0, 10.0), (15.0, 10.0)], false)
+            }
+            .Minus => p.path(mut c, [(5.0, 10.0), (15.0, 10.0)], false)
+            .Close => {
+                p.path(mut c, [(5.5, 5.5), (14.5, 14.5)], false)
+                p.path(mut c, [(14.5, 5.5), (5.5, 14.5)], false)
+            }
+            .Fit => {
+                p.path(mut c, [(4.0, 7.5), (4.0, 4.0), (7.5, 4.0)], false)
+                p.path(mut c, [(12.5, 4.0), (16.0, 4.0), (16.0, 7.5)], false)
+                p.path(mut c, [(16.0, 12.5), (16.0, 16.0), (12.5, 16.0)], false)
+                p.path(mut c, [(7.5, 16.0), (4.0, 16.0), (4.0, 12.5)], false)
+            }
+            .Next { back } => {
+                let (x0, x1): (f32, f32) = if back { (12.0, 8.0) } else { (8.0, 12.0) }
+                p.path(mut c, [(x0, 5.5), (x1, 10.0), (x0, 14.5)], false)
+            }
+        }
+    }
+}

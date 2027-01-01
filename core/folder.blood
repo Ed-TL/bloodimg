@@ -1,0 +1,75 @@
+/// The images of a folder and their order.
+namespace pic
+
+@derive(Copy, Eq, Show)
+pub enum Order { Name, Date, Size }
+
+/// A file in a folder. `time` is when it was changed last, in nanoseconds.
+@derive(Eq, Show)
+pub struct Entry { name: str, size: u64, time: i64 }
+
+priv fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+priv fn low(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+
+/// The order that people expect of names: numbers in them count as numbers, and the case of the letters makes no difference.
+pub fn compare_names(a: [u8], b: [u8]) -> std.Ordering {
+    let (i, j) = (0u64, 0u64)
+    while i < a.len && j < b.len {
+        if is_digit(a[i]) && is_digit(b[j]) {
+            let (end_a, end_b) = (i, j)
+            while end_a < a.len && is_digit(a[end_a]) { end_a += 1u64 }
+            while end_b < b.len && is_digit(b[end_b]) { end_b += 1u64 }
+            while i + 1u64 < end_a && a[i] == 48u8 { i += 1u64 }
+            while j + 1u64 < end_b && b[j] == 48u8 { j += 1u64 }
+            // Of numbers without zeros before them, the longer one is larger.
+            if end_a - i != end_b - j { return (end_a - i).cmp(end_b - j) }
+            while i < end_a {
+                if a[i] != b[j] { return a[i].cmp(b[j]) }
+                i += 1u64
+                j += 1u64
+            }
+            continue
+        }
+        if low(a[i]) != low(b[j]) { return low(a[i]).cmp(low(b[j])) }
+        i += 1u64
+        j += 1u64
+    }
+    if i < a.len { return .Greater }
+    if j < b.len { return .Less }
+    // Names that differ only in case or in zeros still have an order.
+    std.slice.cmp(a, b)
+}
+
+/// Sorts files by name, by date with the oldest first, or by size with the smallest first. Equal ones go by name.
+pub fn sort_entries(mut entries: Vec<Entry>, order: Order) {
+    entries.sort_by { (a: Entry, b: Entry) -> std.Ordering =>
+        let first = match order {
+            .Name => std.Ordering.Equal
+            .Date => a.time.cmp(b.time)
+            .Size => a.size.cmp(b.size)
+        }
+        if first == .Equal { compare_names(a.name, b.name) } else { first }
+    }
+}
+
+/// Where the file is in the list.
+pub fn find_entry(entries: [Entry], name: str) -> Option<u64> { entries.find_index { e => e.name == name } }
+
+/// The file before or after the one called `name`. If that one isn't there any more, its place goes by its name.
+pub fn next_to(entries: [Entry], name: str, back: bool) -> Option<u64> {
+    if find_entry(entries, name) is .Some(i) {
+        return if back { if i == 0u64 { .None } else { .Some(i - 1u64) } } else if i + 1u64 < entries.len { .Some(i + 1u64) } else { .None }
+    }
+    let best: Option<u64> = .None
+    for i in 0u64..entries.len {
+        let way = compare_names(entries[i].name, name)
+        let fits = if back { way == .Less } else { way == .Greater }
+        if !fits { continue }
+        if best is .Some(j) {
+            let nearer = compare_names(entries[i].name, entries[j].name)
+            if if back { nearer != .Greater } else { nearer != .Less } { continue }
+        }
+        best = .Some(i)
+    }
+    best
+}

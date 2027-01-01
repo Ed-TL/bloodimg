@@ -1,0 +1,42 @@
+/// Small pictures for the folder view, and the names that they're kept under on the disk.
+namespace pic
+
+/// The longer side of the largest ones.
+pub const THUMB_SIDE: u64 = 256
+
+/// The picture so small that it fits into a square. One that fits already stays as it is.
+pub fn Picture.small(move p: Picture, side: u64) -> Picture needs { std.tasks.Tasks } {
+    let long = std.num.max(p.w, p.h)
+    if long <= side || p.w == 0u64 || p.h == 0u64 { return p }
+    p.resized(part_of(p.w, side, long), part_of(p.h, side, long))
+}
+
+priv fn part_of(n: u64, side: u64, long: u64) -> u64 { std.num.max((n * side + long / 2u64) / long, 1u64) }
+
+/// The small picture of an image file.
+pub fn thumb_of(file: [u8]) -> Picture needs { std.tasks.Tasks } fails { BadFile } { Picture.from_file_small(file, THUMB_SIDE)?.small(THUMB_SIDE) }
+
+/// As a file, which is how it's kept. The ones that something shows through need a format that can do that.
+pub fn Picture.thumb_file(move p: Picture) -> Vec<u8> fails { BadFile } {
+    let kind: Kind = if p.solid { .Jpeg } else { .Png }
+    p.to_file(kind, 88)?
+}
+
+/// The name for the small picture of a file. A file that was changed gets another one.
+pub fn thumb_name(path: str, size: u64, time: i64) -> str {
+    let n: u64 = 14_695_981_039_346_656_037u64
+    let name: [u8] = path
+    for b in name { n = mix_byte(n, b.to_u64()) }
+    for k in 0u64..8u64 { n = mix_byte(n, (time.to_u64() >> (k * 8u64)) & 255u64) }
+    for k in 0u64..8u64 { n = mix_byte(n, (size >> (k * 8u64)) & 255u64) }
+    let out = ""
+    for k in 0u64..16u64 {
+        let d = (n >> (60u64 - k * 4u64)) & 15u64
+        out.push_byte((if d < 10u64 { 48u64 + d } else { 87u64 + d }).to_u8())
+    }
+    out
+}
+
+/// FNV-1a.
+@overflow(wrap)
+priv fn mix_byte(n: u64, b: u64) -> u64 { (n ^ b) * 1_099_511_628_211u64 }

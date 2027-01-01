@@ -1,0 +1,82 @@
+namespace pic
+
+/// Three pixels across and two down: 0 1 2 over 3 4 5.
+fn six() -> Picture { made(3, 2) { x, y => [(y * 3u64 + x).to_u8(), 0u8, 0u8, 255u8] } }
+
+fn reds(p: Picture) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..p.w * p.h { out.push(p.px[i * 4u64]) }
+    out
+}
+
+test "every turn puts the pixels where it says" {
+    provide { std.tasks.PoolTasks } {
+        // As cameras number them.
+        let want: [[u8; 6]; 8] = [
+            [0, 1, 2, 3, 4, 5], [2, 1, 0, 5, 4, 3], [5, 4, 3, 2, 1, 0], [3, 4, 5, 0, 1, 2],
+            [0, 3, 1, 4, 2, 5], [3, 0, 4, 1, 5, 2], [5, 2, 4, 1, 3, 0], [2, 5, 1, 4, 0, 3],
+        ]
+        for n in 0u64..8u64 {
+            let p = six().turned(Turn.from_exif(n + 1u64))
+            assert (p.w, p.h) == (if n < 4u64 { (3u64, 2u64) } else { (2u64, 3u64) })
+            assert reds(p) == want[n].to_vec()
+        }
+    }
+}
+
+test "turns add up" {
+    provide { std.tasks.PoolTasks } {
+        for n in 1u64..9u64 {
+            let t = Turn.from_exif(n)
+            let once = six().turned(t)
+            assert reds(six().turned(t).turned(Turn {}.right())) == reds(six().turned(t.right()))
+            assert reds(six().turned(t).turned(Turn {}.left())) == reds(six().turned(t.left()))
+            assert reds(six().turned(t).turned(Turn {}.flipped(true))) == reds(six().turned(t.flipped(true)))
+            assert reds(six().turned(t).turned(Turn {}.flipped(false))) == reds(six().turned(t.flipped(false)))
+            assert t.right().left() == t && t.right().right().right().right() == t && t.flipped(true).flipped(true) == t
+            assert (once.w, once.h) == t.size(3, 2)
+        }
+    }
+}
+
+test "a large picture turns the same way in all its parts" {
+    provide { std.tasks.PoolTasks } {
+        let p = noisy(203, 131, false)
+        let px = p.px.clone()
+        let q = p.turned(Turn {}.right())
+        for y in 0u64..131u64 { for x in 0u64..203u64 { assert q.px[(x * 131u64 + 130u64 - y) * 4u64 + 1u64] == px[(y * 203u64 + x) * 4u64 + 1u64] } }
+    }
+}
+
+/// A JPEG file up to its pixels, where a camera says how it was held.
+fn held(n: u8, small_first: bool) -> Vec<u8> {
+    let facts: Vec<u8> = if small_first { [73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, n, 0, 0, 0] } else { [77, 77, 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, n, 0, 0] }
+    let out: Vec<u8> = [0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xe1, 0, 30]
+    for b in b"Exif\0\0" { out.push(b) }
+    for b in facts { out.push(b) }
+    out
+}
+
+test "the camera's turn is found in either byte order" {
+    for n in 1u8..9u8 { for small_first in [true, false] { assert camera_turn(held(n, small_first)) == Turn.from_exif(n.to_u64()) } }
+    assert camera_turn(held(9, true)) == Turn {}
+    // Files that end early.
+    let whole = held(6, true)
+    for n in 0u64..whole.len() - 1u64 { assert camera_turn(whole[0u64..n]) == Turn {} }
+    assert camera_turn(b"\x89PNG\r\n\x1a\n") == Turn {}
+}
+
+test "any turn is reached from any other" {
+    provide { std.tasks.PoolTasks } {
+        let p = noisy(5, 3, true)
+        for a in 1u64..9u64 {
+            for b in 1u64..9u64 {
+                let (from, to) = (Turn.from_exif(a), Turn.from_exif(b))
+                assert from.then(from.change_to(to)) == to
+                let direct = p.clone().turned(to)
+                let round = p.clone().turned(from).turned(from.change_to(to))
+                assert round.px == direct.px && round.w == direct.w
+            }
+        }
+    }
+}

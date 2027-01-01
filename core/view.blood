@@ -1,0 +1,99 @@
+/// Where the picture sits in the area for it: zoom, pan, and the easing between two views. The same zooms and edges as vkimg's.
+namespace pic
+
+pub const MAX_ZOOM: f64 = 32.0
+priv const ZOOM_STEP: f64 = 1.25
+priv const EASE_RATE: f64 = 20.0
+
+/// A zoom and the place of the picture's top left corner, in screen pixels from the corner of the area.
+@derive(Copy, Eq, Show)
+pub struct Pose { zoom: f64 = 1.0, x: f64 = 0.0, y: f64 = 0.0 }
+
+/// The size of the picture and of the area, the pose that shows and the one it's easing to. While it's `fitted`, all of the
+/// picture is in view, but never larger than it is.
+@derive(Eq, Show)
+pub struct View { iw: f64 = 0.0, ih: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0, at: Pose = Pose {}, to: Pose = Pose {}, fitted: bool = true }
+
+pub fn View.moving(v: View) -> bool { v.at != v.to }
+
+/// The zoom where all of the picture is in view.
+pub fn View.fit_zoom(v: View) -> f64 {
+    if v.iw <= 0.0 || v.ih <= 0.0 || v.w <= 0.0 || v.h <= 0.0 { return 1.0 }
+    std.num.min(1.0f64, std.num.min(v.w / v.iw, v.h / v.ih))
+}
+
+/// Keeps the picture over the edges of the area where it's larger, and in the middle where it's not.
+priv fn View.inside(v: View, p: Pose) -> Pose {
+    Pose { zoom: p.zoom, x: along(p.x, v.iw * p.zoom, v.w), y: along(p.y, v.ih * p.zoom, v.h) }
+}
+
+priv fn along(at: f64, size: f64, area: f64) -> f64 { if size <= area { (area - size) * 0.5 } else { std.num.clamp(at, area - size, 0.0f64) } }
+
+priv fn View.fit_pose(v: View) -> Pose { v.inside(Pose { zoom: v.fit_zoom() }) }
+
+/// Shows all of a picture that is `iw` by `ih`, at once.
+pub fn View.show(mut v: View, iw: u64, ih: u64) {
+    v.iw = iw.to_f64()
+    v.ih = ih.to_f64()
+    v.fitted = true
+    v.to = v.fit_pose()
+    v.at = v.to
+}
+
+/// Gives the area a new size. What was in the middle stays there.
+pub fn View.resize(mut v: View, w: f64, h: f64) {
+    let (dx, dy) = ((w - v.w) * 0.5, (h - v.h) * 0.5)
+    v.w = w
+    v.h = h
+    v.to = if v.fitted || v.to.zoom <= v.fit_zoom() { v.fitted = true; v.fit_pose() } else { v.inside(Pose { zoom: v.to.zoom, x: v.to.x + dx, y: v.to.y + dy }) }
+    v.at = v.to
+}
+
+/// Eases back to all of the picture.
+pub fn View.ease_fit(mut v: View) {
+    v.fitted = true
+    v.to = v.fit_pose()
+}
+
+/// Eases to `zoom`, keeping what is under the place `x`, `y` of the area where it is.
+pub fn View.ease_zoom(mut v: View, zoom: f64, x: f64, y: f64) {
+    if v.iw <= 0.0 { return }
+    if zoom <= v.fit_zoom() { return v.ease_fit() }
+    let z = std.num.min(zoom, MAX_ZOOM)
+    v.fitted = false
+    v.to = v.inside(Pose { zoom: z, x: x - (x - v.to.x) / v.to.zoom * z, y: y - (y - v.to.y) / v.to.zoom * z })
+}
+
+/// Eases some steps in, or out if it's below 0. They stop at 100 % on the way.
+pub fn View.step_zoom(mut v: View, steps: f64, x: f64, y: f64) {
+    let was = v.to.zoom
+    let next = was * ZOOM_STEP.pow(steps)
+    if (was < 1.0 && next > 1.0) || (was > 1.0 && next < 1.0) { next = 1.0 }
+    v.ease_zoom(next, x, y)
+}
+
+/// Moves the picture with the pointer. An easing in progress ends up moved as well.
+pub fn View.pan(mut v: View, dx: f64, dy: f64) {
+    if v.fitted { return }
+    let was = v.to
+    v.to = v.inside(Pose { zoom: was.zoom, x: was.x + dx, y: was.y + dy })
+    v.at = if v.at == was { v.to } else { Pose { zoom: v.at.zoom, x: v.at.x + v.to.x - was.x, y: v.at.y + v.to.y - was.y } }
+}
+
+/// Moves the easing on by `seconds`. The path doesn't depend on the frame rate.
+pub fn View.advance(mut v: View, seconds: f64) {
+    if !v.moving() || !(seconds > 0.0) { return }
+    let k = 1.0 - (-EASE_RATE * seconds).exp()
+    v.at.zoom += (v.to.zoom - v.at.zoom) * k
+    v.at.x += (v.to.x - v.at.x) * k
+    v.at.y += (v.to.y - v.at.y) * k
+    let near = (v.to.zoom - v.at.zoom).abs() * std.num.max(v.iw, v.ih) <= 0.5 && (v.to.x - v.at.x).abs() <= 0.5 && (v.to.y - v.at.y).abs() <= 0.5
+    if near { v.at = v.to }
+}
+
+/// Where the picture goes now. Once it's at rest its corner is at a whole pixel, so that at 100 % its pixels are those of the
+/// screen.
+pub fn View.place(v: View) -> Place {
+    let still = !v.moving()
+    Place { x: if still { v.at.x.round() } else { v.at.x }, y: if still { v.at.y.round() } else { v.at.y }, w: v.iw * v.at.zoom, h: v.ih * v.at.zoom }
+}

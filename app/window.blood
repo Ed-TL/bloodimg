@@ -1,0 +1,193 @@
+/// The window's layout: the bars, the image or the folder between them, and what floats above.
+namespace bloodimg
+
+/// Around the image, and what shows through clear ones is drawn onto it.
+const BACKDROP: u32 = 0x131418u32
+
+/// What has the keyboard when nothing else does.
+fn area_id() -> ui.Id { ui.key("window").child("frame").child("area") }
+
+pub fn draw(_win: ui.app.Main, a: App, mut v: ui.View<Msg>) {
+    let t = ink()
+    v.stack("window", ui.Box.fill()) { mut v =>
+        // A dialog has the keyboard to itself.
+        if a.dialog is .Closed { shortcuts(mut v, a) }
+        let base = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("frame", ui.Box { style: base, w: .Fill, h: .Fill }) { mut v =>
+            top_bar(mut v, a)
+            if a.grid { grid_area(mut v, a) } else { image_area(mut v, a) }
+            status_bar(mut v, a)
+        }
+        if a.grid && a.cells.most() > 0.0 { scroll_layer(mut v, a) }
+        colors_layer(mut v, a)
+        notice_layer(mut v, a)
+        menu_layer(mut v, a)
+        dialog_layer(mut v, a)
+        if a.asking { asking_layer(mut v, a) }
+        tip_layer(mut v, a)
+    }
+}
+
+/// The image and everything the pointer does on it. Only the part of it that's in view is in the window's memory.
+fn image_area(mut v: ui.View<Msg>, a: App) {
+    let p = a.part
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(BACKDROP, 1.0)), clip_children: true
+        pad: ui.Insets { left: (p.x / a.scale).to_f32(), top: (p.y / a.scale).to_f32(), right: 0.0, bottom: 0.0 }
+    })
+    v.stack("area", ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+        v.describe_label(a.tr("Image"))
+        let what = a.message()
+        if what != "" {
+            v.col("message", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("text", what, text_style(mut v, 13.0, ui.FACE_REGULAR, ink().muted)) }
+        } else if a.on_screen != "" && p.w > 0.0 {
+            v.image("picture", ui.Size { w: (p.w / a.scale).to_f32(), h: (p.h / a.scale).to_f32() }, a.canvas)
+            v.decorative()
+        }
+    }
+    v.on_input { move e =>
+        let (x, y, mods) = (e.x, e.y, e.mods)
+        match move e.kind {
+            .Down { button, clicks } => .Send(Msg.Down { button, x, y, clicks })
+            .Move => .Send(Msg.Move { x, y })
+            .Up { button: _ } => .Send(Msg.Up)
+            .Cancel => .Send(Msg.Up)
+            .Wheel { dx: _, dy, precise } => .Send(Msg.Wheel { x, y, steps: wheel_steps(dy, precise), zoom: mods.cmd })
+            _ => .Pass
+        }
+    }
+}
+
+/// What's said in place of an image.
+fn App.message(a: App) -> str {
+    if a.on_screen != "" { return "" }
+    if a.faults.lookup(a.path()) is .Some(f) { return "${a.fill("{} didn't open.", [a.name.clone()])} ${a.tr(f.why)}" }
+    if a.name != "" || (a.folder != "" && !a.listed) { return a.tr("Loading…") }
+    if a.folder != "" { return a.tr("There are no images in this folder.") }
+    a.tr("Open an image with Ctrl+O.")
+}
+
+fn shortcuts(mut v: ui.View<Msg>, a: App) {
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    let ctrl = ui.Mods { cmd: true }
+    let ctrl_shift = ui.Mods { cmd: true, shift: true }
+    letter_key(mut v, 103u32, Msg.ToggleGrid)
+    letter_key(mut v, 102u32, Msg.Fullscreen)
+    for (key, dx, dy) in [(ui.KeyIn.Left, -1i64, 0i64), (ui.KeyIn.Right, 1i64, 0i64), (ui.KeyIn.Up, 0i64, -1i64), (ui.KeyIn.Down, 0i64, 1i64)] { v.key(key, none, Msg.Arrow { dx, dy }) }
+    v.key(.Home, none, Msg.Ends { last: false })
+    v.key(.End, none, Msg.Ends { last: true })
+    v.key(.Delete, none, Msg.Delete)
+    v.key(.Escape, none, Msg.Escape)
+    v.key(.F { n: 1u8 }, none, Msg.Show { dialog: .Shortcuts })
+    if a.grid {
+        v.key(.PageUp, none, Msg.Page { back: true })
+        v.key(.PageDown, none, Msg.Page { back: false })
+        v.key(.Enter, none, Msg.OpenChosen)
+    } else {
+        v.key(letter(48u32), none, Msg.Fit)
+        v.key(letter(49u32), none, Msg.ActualSize)
+        v.key(letter(43u32), none, Msg.Zoom { steps: 1.0 })
+        v.key(letter(43u32), shift, Msg.Zoom { steps: 1.0 })
+        v.key(letter(61u32), none, Msg.Zoom { steps: 1.0 })
+        v.key(letter(45u32), none, Msg.Zoom { steps: -1.0 })
+    }
+    v.key(letter(114u32), ctrl, Msg.Turn { right: true })
+    v.key(letter(114u32), ctrl_shift, Msg.Turn { right: false })
+    v.key(letter(122u32), ctrl, Msg.Undo)
+    v.key(letter(121u32), ctrl, Msg.Redo)
+    v.key(letter(122u32), ctrl_shift, Msg.Redo)
+    v.key(letter(99u32), ctrl, Msg.Copy)
+    v.key(letter(111u32), ctrl, Msg.Open)
+    v.key(letter(115u32), ctrl, Msg.Save)
+    v.key(letter(115u32), ctrl_shift, Msg.SaveAs)
+    v.key(letter(113u32), ctrl, Msg.Quit)
+}
+
+fn letter(ch: u32) -> ui.KeyIn { .Char { ch } }
+
+/// A shortcut of one letter, given in lower case. The window gets the typed character, so Caps Lock changes its case.
+fn letter_key(mut v: ui.View<Msg>, low: u32, msg: Msg) {
+    v.key(letter(low), ui.Mods {}, msg.clone())
+    v.key(letter(low - 32u32), ui.Mods {}, msg.clone())
+}
+
+/// How much scrolling on a touchpad is one notch of a wheel, in points.
+const WHEEL_STEP: f32 = 60.0
+
+/// Steps in a wheel event, above 0 away from the user. A notch is one step whatever the system makes it scroll.
+fn wheel_steps(dy: f32, precise: bool) -> f32 {
+    if precise { return -dy / WHEEL_STEP }
+    if dy < 0.0 { 1.0 } else if dy > 0.0 { -1.0 } else { 0.0 }
+}
+
+fn notice_layer(mut v: ui.View<Msg>, a: App) {
+    let .Some(n) = a.notice else { return }
+    let t = ink()
+    let layer = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: STATUS_H + 16.0 }
+    })
+    v.col("notice", ui.Box { style: layer, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.spacer("push", .Fixed { pt: 1.0 }, .Fill)
+        let card = v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            bg: .Some(ui.Color.from_rgb(0x27272au32, 1.0))
+            border_w: 1.0
+            border: .Some(if n.bad { t.accent } else { ui.Color.from_rgb(0x3f3f46u32, 1.0) })
+            radius: 8.0
+            pad: ui.Insets.xy(14.0, 8.0)
+            shadow_blur: 16.0
+            shadow_dy: 6.0
+            shadow_alpha: 0.35
+            fade_enter: true
+            fade_exit: true
+            enter_dy: 6.0
+        })
+        v.row("card", ui.Box { style: card, w: .Hug, h: .Hug }) { mut v =>
+            v.text("text", n.text, text_style(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+            v.describe_live_polite()
+        }
+    }
+}
+
+/// Dims the window while a file dialog is open, as that may be somewhere else.
+fn asking_layer(mut v: ui.View<Msg>, a: App) {
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.5)), fade_enter: true, fade_exit: true })
+    v.col("asking", ui.Box { style: scrim, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.Escape)
+        v.text("text", a.tr("Choose the file in the other window. Esc cancels."), text_style(mut v, 13.0, ui.FACE_MEDIUM, ink().text))
+    }
+}
+
+fn tip_layer(mut v: ui.View<Msg>, a: App) {
+    let .Some(tip) = a.tip else { return }
+    if !tip.open { return }
+    let t = ink()
+    // Tips under a control are centred on it, inside the window.
+    let wide = v.measure_text(tip.text, ui.Font.sized(11.5, ui.FACE_MEDIUM)) + 20.0 + (if tip.keys == "" { 0.0 } else { 8.0 + v.measure_text(tip.keys, ui.Font.sized(11.5, ui.FACE_REGULAR)) })
+    let vp = v.vp()
+    let left = if tip.below { std.num.clamp(tip.x - wide * 0.5, 6.0f32, std.num.max(6.0f32, vp.w - wide - 6.0)) } else { std.num.min(tip.x, std.num.max(6.0f32, vp.w - wide - 6.0)) }
+    let top = if tip.below { tip.y } else { std.num.min(tip.y - 13.0, vp.h - 32.0) }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
+    v.col("tip", ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        let card = v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            bg: .Some(ui.Color.from_rgb(0x2f2f34u32, 1.0))
+            radius: 5.0
+            pad: ui.Insets.xy(10.0, 5.0)
+            shadow_blur: 10.0
+            shadow_dy: 3.0
+            shadow_alpha: 0.35
+            fade_enter: true
+        })
+        v.row("card", ui.Box { style: card, w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+            v.decorative()
+            v.text("text", tip.text, text_style(mut v, 11.5, ui.FACE_MEDIUM, t.text))
+            if tip.keys != "" { v.text("keys", tip.keys, text_style(mut v, 11.5, ui.FACE_REGULAR, t.muted)) }
+        }
+    }
+}

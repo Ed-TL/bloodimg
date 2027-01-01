@@ -1,0 +1,154 @@
+/// Opening, saving and the rest that the menus start, with the file dialogs and the worker for it.
+namespace bloodimg
+
+/// Does what the last messages left for the main loop. False if there was nothing.
+fn App.do_job(mut a: App, chores: std.sync.Channel<Chore>, temp: str) -> bool needs { native.Dialogs, native.Programs, std.sys.Fs } {
+    if std.mem.replace(mut a.stop_asking, false) && a.asking {
+        native.Dialogs.stop()
+        a.asking = false
+        a.job = .None
+        return true
+    }
+    let .Some(job) = std.mem.take(mut a.job) else { return false }
+    let asked = a.asking
+    a.run(job, chores, temp)
+    if a.asking {
+        // The job starts over on the next turn, and gets no further than the dialog until that has an answer.
+        a.job = .Some(move job)
+        return !asked
+    }
+    true
+}
+
+fn App.run(mut a: App, job: Job, chores: std.sync.Channel<Chore>, temp: str) needs { native.Dialogs, native.Programs, std.sys.Fs } {
+    match job {
+        .Open => { if a.ask(.Open, a.tr("Open an image"), a.folder, "", [a.tr("Images"), a.tr("All files")]) is .Some(path) { a.open(path) } }
+        .Save => {
+            if !a.is_shown() { return }
+            if a.edit().is_none() { return a.say(a.tr("There are no edits to save."), false) }
+            // An image in a format that isn't written gets a file of another kind.
+            if pic.Kind.of(a.name) is .None { a.job = .Some(.SaveAs) } else { a.dialog = .Replace { path: a.path() } }
+        }
+        .SaveAs => {
+            if !a.is_shown() && !a.asking { return }
+            let kinds = [a.tr("PNG image"), a.tr("JPEG image"), a.tr("BMP image")]
+            let .Some(picked) = a.ask(.Save, a.tr("Save the image as"), a.folder, "${pic.stem(a.name)}.png", kinds) else { return }
+            let path = with_kind(picked)
+            let agreed = dialogs_ask() && path == picked
+            if path == a.path() { a.dialog = .Replace { path } } else if !agreed && is_there(path) { a.dialog = .Overwrite { path } } else { a.write(path, agreed, chores) }
+        }
+        .WriteOver { path } => a.write(path, true, chores)
+        .Copy => {
+            if a.name == "" { return }
+            let (picture, edit): (Option<pic.Picture>, pic.Edit) = (.None, a.edit())
+            if a.is_shown() && a.turned_picture() is .Some((p, rest)) {
+                picture = .Some(move p)
+                edit = rest
+            }
+            a.hand(chores, .Copy { picture: move picture, edit, path: a.path() }, a.tr("Copying…"))
+        }
+        .Delete { path } => a.hand(chores, .Delete { path: path.clone() }, "")
+        .HandOver => {
+            if !a.is_shown() { return }
+            let path = a.path()
+            if a.edit().is_none() && pic.extension(a.name) == "png" { return a.start_editor(a.settings.editor, path, false) }
+            let .Some((picture, edit)) = a.turned_picture() else { return }
+            a.hand(chores, .HandOver { picture: move picture, edit, temp: temp.clone(), stem: pic.stem(a.name), open_in: a.settings.editor.clone() }, a.tr("Opening…"))
+        }
+    }
+}
+
+/// A copy of the pixels of the image that shows, and the edits that aren't in them. Most often they're turned already.
+fn App.turned_picture(a: App) -> Option<(pic.Picture, pic.Edit)> {
+    let .Some(i) = a.loaded_at(a.on_screen) else { return .None }
+    let edit = a.edit_of(a.on_screen)
+    .Some((a.images[i].stack.whole().to_owned(), pic.Edit { turn: a.images[i].turn.change_to(edit.turn), ..edit }))
+}
+
+/// Saves the image that shows. Only with `over` can it replace another file.
+fn App.write(mut a: App, path: str, over: bool, chores: std.sync.Channel<Chore>) {
+    let .Some(kind) = pic.Kind.of(path) else { return }
+    let .Some((picture, edit)) = a.turned_picture() else { return }
+    a.hand(chores, .Write { picture: move picture, edit, path: path.clone(), kind, quality: a.settings.jpeg_quality.to_u32(), over }, a.tr("Saving…"))
+}
+
+/// Gives the worker something to do, which is the only thing until it's done.
+fn App.hand(mut a: App, chores: std.sync.Channel<Chore>, move chore: Chore, move text: str) {
+    a.busy = true
+    let _ = chores.send(move chore)
+    if text != "" { a.say_for(move text, false, LONG_NS) }
+}
+
+/// Starts the editor with an image. Programs of the user's own may not be where the desktop looks for them.
+fn App.start_editor(mut a: App, program: str, path: str, copy: bool) needs { native.Programs } {
+    if native.start_program(program, path) || (!program.contains("/") && a.home != "" && native.start_program("${a.home}/.local/bin/$program", path)) {
+        a.say(a.fill(if copy { "A copy is open in {}." } else { "Opened in {}." }, [pic.base_name(program)]), false)
+    } else { a.say(a.fill("{} can't be started. The settings say where it is.", [program.clone()]), true) }
+}
+
+/// Takes what the worker for files has done.
+fn App.take_written(mut a: App, path: str, open_in: str, why: str) needs { native.Programs } {
+    // The edits are in the file now, or it's another image that replaced it. The user can have gone on to the next one already.
+    if why == "" && open_in == "" {
+        let _ = a.edits.remove(path)
+        if path == a.path() { a.trying = .None }
+    }
+    a.set_done(why == "")
+    let name = pic.base_name(path)
+    if why != "" { return a.say("${a.fill("{} wasn't saved.", [name])} ${a.tr(why)}", true) }
+    if open_in != "" { return a.start_editor(open_in, path, true) }
+    a.say(a.fill("Saved {}", [name]), false)
+    if pic.folder(path) == a.folder {
+        a.forget_file(path)
+        a.look_folder = true
+    }
+}
+
+/// Puts the image that the worker has made on the clipboard.
+fn App.take_copied(mut a: App, png: [u8], bitmap: [u8], why: str) needs { native.ClipboardCalls } {
+    let fault = if why == "" && !native.copy_image(png, bitmap) { "The desktop doesn't take images." } else { why.clone() }
+    a.set_done(fault == "")
+    if fault == "" { a.say(a.tr("Copied to the clipboard"), false) } else { a.say("${a.tr("The image wasn't copied.")} ${a.tr(fault)}", true) }
+}
+
+fn App.take_deleted(mut a: App, path: str, end: native.Trashed) {
+    if end is .Done { let _ = a.edits.remove(path) }
+    a.set_done(!(end is .Failed { .. }))
+    let name = pic.base_name(path)
+    match end {
+        .Kept => ()
+        .Failed { why } => a.say("${a.fill("{} can't be moved to the trash.", [name])}${if why == "" { "" } else { " ($why)" }}", true)
+        .Done => {
+            a.say(a.fill("Moved {} to the trash", [name.clone()]), false)
+            a.forget_file(path)
+            if pic.folder(path) != a.folder { return }
+            if a.name == name {
+                // The next one takes its place, or else the one before.
+                let after = pic.next_to(a.files, name, false)
+                let next = if after is .Some(_) { after } else { pic.next_to(a.files, name, true) }
+                a.choose(if next is .Some(i) { a.files[i].name } else { "" })
+            }
+            a.files.retain { e => e.name != name }
+            a.look_folder = true
+            a.place_cells(true)
+            a.on_screen = ""
+            a.show_chosen()
+        }
+    }
+}
+
+/// The path with an extension that says what kind of image is written.
+fn with_kind(path: str) -> str { if pic.Kind.of(path) is .None { "$path.png" } else { path.clone() } }
+
+/// Whether the system's file dialog asks before a file is replaced. On Linux that depends on the desktop, so there the viewer
+/// always asks itself.
+fn dialogs_ask() -> bool { !(std.os.target() is .Linux) }
+
+fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => true } }
+
+/// Shows a file dialog, or looks whether the one that's open has an answer. Nothing if the user cancels or isn't done.
+fn App.ask(mut a: App, what: native.Ask, title: str, near: str, name: str, kinds: [str]) -> Option<str> needs { native.Dialogs } {
+    let asked = try { native.ask_file(what, title, near, name, kinds)? } catch { _ => { a.say(a.tr("The file dialog didn't open."), true); native.Asked.Cancelled } }
+    a.asking = asked is .Open
+    if move asked is .Chosen { path } { .Some(path) } else { .None }
+}

@@ -1,0 +1,87 @@
+/// The language of the interface. The code has the texts in English, and the Finnish ones are found by those. The choice is one
+/// of the settings.
+namespace bloodimg
+
+/// What the user has chosen. Without a choice it's Finnish if the system is.
+@derive(Copy, Eq, Show)
+pub enum Language { System, English, Finnish }
+
+fn Language.code(l: Language) -> str { match l { .System => "system", .English => "en", .Finnish => "fi" } }
+
+/// The texts of a language other than English, by the English ones. Empty for English.
+pub struct Words { texts: std.Map<str, str> = std.Map.new<str, str>() }
+
+fn Words.finnish() -> Words {
+    let w = Words {}
+    for line in FINNISH.lines() {
+        if line.starts_with("#") { continue }
+        let parts = line.split(" | ")
+        if parts.len() == 2u64 { w.texts.insert(parts[0].clone(), parts[1].clone()) }
+    }
+    w
+}
+
+/// `text` in this language, or as it is if there's no other. Numbers in it are found as `{}`, so they can be any.
+fn Words.tr(w: Words, text: str) -> str {
+    if w.texts.is_empty() { return text.clone() }
+    let (key, numbers) = without_numbers(text)
+    let found = w.texts.get(key) ?? ""
+    if found == "" { text.clone() } else if numbers.is_empty() { found } else { filled(found, numbers) }
+}
+
+/// `text` with `{}` in place of each number, and those numbers.
+fn without_numbers(text: str) -> (str, Vec<str>) {
+    let key: Vec<u8> = []
+    let numbers: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let from = i
+        while i < text.len() && text.byte(i) >= 48u8 && text.byte(i) <= 57u8 { i += 1u64 }
+        if i > from {
+            numbers.push(text[from..i].clone())
+            key.push(123u8)
+            key.push(125u8)
+        } else {
+            key.push(text.byte(i))
+            i += 1u64
+        }
+    }
+    (std.text.from_utf8_lossy(key), move numbers)
+}
+
+/// `text` in this language, with `parts` in place of its `{}`. For names, which aren't numbers.
+fn Words.fill(w: Words, text: str, parts: [str]) -> str { filled(w.tr(text), parts) }
+
+fn filled(text: str, parts: [str]) -> str {
+    let pieces = text.split("{}")
+    let out = ""
+    for i in 0u64..pieces.len() {
+        out.push(pieces[i])
+        if i + 1u64 < pieces.len() { out.push(if i < parts.len { parts[i] } else { "{}" }) }
+    }
+    out
+}
+
+/// Why something with a file didn't work: a sentence with `{}` for the file's name, and maybe another one.
+@derive(Eq, Show)
+struct Trouble { what: str, name: str = "", why: str = "" }
+
+fn Words.trouble(w: Words, t: Trouble) -> str {
+    let first = w.fill(t.what, [t.name.clone()])
+    if t.why == "" { first } else { "$first ${w.tr(t.why)}" }
+}
+
+fn App.is_finnish(a: App) -> bool { !a.words.texts.is_empty() }
+fn App.tr(a: App, text: str) -> str { a.words.tr(text) }
+fn App.fill(a: App, text: str, parts: [str]) -> str { a.words.fill(text, parts) }
+
+/// Changes the language at once.
+pub fn App.set_language(mut a: App, l: Language) {
+    let finnish = l == .Finnish || (l == .System && a.system_finnish)
+    a.settings.language = l
+    a.words = if finnish { Words.finnish() } else { Words {} }
+    a.tip = .None
+}
+
+/// A number with a decimal point, as the language writes it.
+fn App.decimal(a: App, text: str) -> str { if a.is_finnish() { text.replace(".", ",") } else { text.clone() } }

@@ -1,0 +1,383 @@
+/// The viewer's behaviour, driven by the messages that the window sends and what the workers find.
+namespace bloodimg
+
+fn send(mut a: App, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a, move msg, mut cmds)
+}
+
+fn stack_of(w: u64, h: u64) -> pic.Stack needs { std.tasks.Tasks } {
+    let px: Vec<u8> = []
+    for _ in 0u64..w * h * 4u64 { px.push(255u8) }
+    pic.Stack.new(pic.Picture { w, h, px: move px, solid: true })
+}
+
+fn entry(name: str, size: u64) -> pic.Entry { pic.Entry { name: name.clone(), size, time: size.to_i64() * 10 } }
+
+/// A viewer of a folder with four images of 40 by 30, the second of them opened. The area for it is 400 by 300.
+fn viewer() -> App needs { std.tasks.Tasks } {
+    let a = App {}
+    a.tick(1u64)
+    a.resize(400.0, 300.0 + TOP_H + STATUS_H, 1.0)
+    a.open("/pics/b.png")
+    let _ = load(mut a)
+    a.list_number = 1
+    a.take_list(1u64, [entry("a.jpg", 4), entry("b.png", 3), entry("c.gif", 2), entry("d.bmp", 1)])
+    let _ = load(mut a)
+    a
+}
+
+/// Does the loaders' work, and gives the names in their order. The sizes of the files are those in the list.
+fn load(mut a: App) -> str needs { std.tasks.Tasks } {
+    a.wants_images = false
+    let names = ""
+    for path in a.take_wanted() {
+        names.push(if names == "" { pic.stem(pic.base_name(path)) } else { " ${pic.stem(pic.base_name(path))}" })
+        let size = (100u8 - path.byte(6u64) + 1u8).to_u64()
+        a.take_image(path, a.number, stack_of(40, 30), size, size.to_i64() * 10)
+    }
+    names
+}
+
+/// Lets movements end.
+fn rest(mut a: App) { for _ in 0u64..200 { a.tick(a.now_ns + 16_000_000u64) } }
+
+test "the chosen image is loaded first and its neighbours after it" {
+    provide { std.tasks.PoolTasks } {
+        let a = App {}
+        a.open("/pics/b.png")
+        assert a.look_folder && a.wants_images && a.message() == "Loading…"
+        assert load(mut a) == "b" && a.is_shown() && a.message() == ""
+        a.take_list(a.list_number, [entry("a.jpg", 4), entry("b.png", 3), entry("c.gif", 2), entry("d.bmp", 1)])
+        assert load(mut a) == "c a"
+        send(mut a, .Step { back: false })
+        assert a.name == "c.gif" && a.is_shown() && load(mut a) == "d"
+        // Those further away are let go of.
+        assert a.images.len() == 3u64 && a.loaded_at("/pics/a.jpg") is .None
+        // A list for a folder that was left isn't taken.
+        a.take_list(a.list_number + 1u64, [])
+        assert a.files.len() == 4u64
+    }
+}
+
+test "an image stays until the next one is there" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        send(mut a, .Ends { last: true })
+        assert a.name == "d.bmp" && a.on_screen == "/pics/b.png" && !a.is_shown()
+        // Nothing can be done to the one that only stays.
+        send(mut a, .Turn { right: true })
+        assert a.edited_count() == 0u64
+        a.take_fault("/pics/d.bmp", a.number, Fault { why: "The file can't be read." })
+        assert a.on_screen == "" && a.message() == "d.bmp didn't open. The file can't be read."
+        send(mut a, .Step { back: true })
+        assert a.is_shown() && a.images.len() == 3u64
+    }
+}
+
+test "the ends of the folder are said" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        send(mut a, .Step { back: true })
+        assert a.notice is .None && a.name == "a.jpg"
+        send(mut a, .Step { back: true })
+        assert a.name == "a.jpg" && a.notice is .Some(n) && n.text == "First image in the folder"
+    }
+}
+
+test "the wheel goes through the folder by whole notches, and zooms once the image is zoomed" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        for _ in 0u64..3 { send(mut a, .Wheel { x: 200.0, y: 150.0, steps: -0.4, zoom: false }) }
+        assert a.name == "c.gif"
+        let _ = load(mut a)
+        send(mut a, .Wheel { x: 200.0, y: 150.0, steps: 1.0, zoom: true })
+        assert !a.view.fitted && a.name == "c.gif"
+        rest(mut a)
+        let was = a.view.to.zoom
+        send(mut a, .Wheel { x: 200.0, y: 150.0, steps: 1.0, zoom: false })
+        assert a.view.to.zoom > was && a.name == "c.gif"
+    }
+}
+
+test "a double click goes between all of the image and its own size, and a drag moves it" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        a.take_image("/pics/b.png", a.number, stack_of(800, 600), 1000, 7)
+        rest(mut a)
+        assert a.view.fitted && a.view.at.zoom == 0.5
+        for clicks in [1u32, 2u32] { send(mut a, .Down { button: .Left, x: 200.0, y: 150.0, clicks }) }
+        rest(mut a)
+        assert a.view.at.zoom == 1.0
+        let was = a.view.place().x
+        send(mut a, .Down { button: .Left, x: 200.0, y: 150.0, clicks: 1 })
+        send(mut a, .Move { x: 180.0, y: 150.0 })
+        send(mut a, .Up)
+        send(mut a, .Move { x: 100.0, y: 150.0 })
+        rest(mut a)
+        assert a.view.place().x == was - 20.0
+    }
+}
+
+test "each image keeps its edits, one step for a slider" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        send(mut a, .Turn { right: true })
+        assert a.edited_size() == (30u64, 40u64)
+        for (value, done) in [(0.5f64, false), (1.0f64, false), (1.5f64, true)] { send(mut a, .Slide { gamma: false, value, done }) }
+        send(mut a, .Step { back: false })
+        assert a.edit().is_none() && !a.can_undo()
+        send(mut a, .Step { back: true })
+        assert a.edit().colors.stops == 1.5 && a.edited_count() == 1u64
+        send(mut a, .Undo)
+        assert a.edit().colors.stops == 0.0 && a.edit().turn == (pic.Turn {}).right()
+        send(mut a, .Undo)
+        assert a.edit().is_none() && a.edited_size() == (40u64, 30u64) && a.edited_count() == 0u64
+        send(mut a, .Redo)
+        send(mut a, .Redo)
+        assert a.edit().colors.stops == 1.5
+        send(mut a, .Revert)
+        assert a.edit().is_none() && a.can_undo()
+    }
+}
+
+/// Typing in a field, in place of what's selected there.
+fn typed(f: ui.TextField, text: str) -> ui.FieldChange { ui.FieldChange { operation: .Type, selection: f.selection, text: text.clone(), basis: .Some(f.rev) } }
+
+test "the other side follows in its field as one is typed" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        send(mut a, .OpenResize)
+        assert a.numbers.first.value == "40" && a.numbers.second.value == "30"
+        send(mut a, .EditNumber { part: .First, change: typed(a.numbers.first, "80") })
+        assert a.numbers.first.value == "80" && a.numbers.second.value == "60"
+        send(mut a, .SetKeepSides { on: false })
+        send(mut a, .EditNumber { part: .Second, change: typed(a.numbers.second, "7") })
+        assert a.numbers.first.value == "80" && a.size_asked() == .Some((80u64, 7u64))
+        send(mut a, .Resize)
+        assert a.dialog is .Closed && a.edited_size() == (80u64, 7u64)
+        send(mut a, .OpenResize)
+        send(mut a, .Percent { part: 50 })
+        assert a.numbers.first.value == "20" && a.numbers.second.value == "15"
+        send(mut a, .EditNumber { part: .First, change: typed(a.numbers.first, "99999") })
+        assert a.size_asked() is .None
+        send(mut a, .Resize)
+        assert a.edited_size() == (80u64, 7u64)
+    }
+}
+
+test "the folder view keeps the choice and opens it" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        send(mut a, .ToggleGrid)
+        assert a.grid && a.name == "b.png" && a.on_screen == ""
+        // Two columns are as many as there's room for.
+        assert a.cells.columns() == 2u64
+        send(mut a, .Arrow { dx: 0, dy: 1 })
+        assert a.name == "d.bmp"
+        send(mut a, .Arrow { dx: 0, dy: 1 })
+        assert a.name == "d.bmp"
+        send(mut a, .Arrow { dx: -1, dy: 0 })
+        assert a.name == "c.gif"
+        send(mut a, .Sort { order: .Size })
+        assert a.files[0].name == "d.bmp" && a.name == "c.gif" && a.place_in_list() == .Some(1u64)
+        send(mut a, .OpenChosen)
+        assert !a.grid && a.is_shown()
+        send(mut a, .Escape)
+        assert a.grid
+    }
+}
+
+test "a click chooses an image, and a double click opens it" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        send(mut a, .ToggleGrid)
+        send(mut a, .GridDown { x: 30.0, y: 30.0, clicks: 1 })
+        assert a.name == "a.jpg" && a.grid
+        send(mut a, .GridDown { x: 30.0, y: 30.0, clicks: 2 })
+        assert !a.grid && a.name == "a.jpg"
+    }
+}
+
+test "unsaved edits are asked about before quitting, and a file before it goes" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        send(mut a, .Quit)
+        assert a.quit
+        a.quit = false
+        send(mut a, .ToggleGrey)
+        send(mut a, .Quit)
+        assert !a.quit && a.dialog is .Quit
+        send(mut a, .CloseDialog)
+        send(mut a, .Delete)
+        assert a.dialog == .Delete { path: "/pics/b.png" } && a.job is .None
+        send(mut a, .Agree)
+        assert a.job == .Some(.Delete { path: "/pics/b.png" })
+        a.dialog = .Quit
+        send(mut a, .Agree)
+        assert a.quit
+    }
+}
+
+test "the next image takes the place of one that's gone" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        a.take_deleted("/pics/b.png", .Done)
+        assert a.name == "c.gif" && a.is_shown() && a.files.len() == 3u64
+        let _ = load(mut a)
+        a.take_deleted("/pics/d.bmp", .Done)
+        assert a.name == "c.gif"
+        a.take_deleted("/pics/c.gif", .Done)
+        assert a.name == "a.jpg"
+        a.take_deleted("/pics/a.jpg", .Failed { why: "busy" })
+        assert a.name == "a.jpg" && a.files.len() == 1u64
+        a.take_deleted("/pics/a.jpg", .Done)
+        assert a.name == "" && a.files.is_empty() && a.message() == "There are no images in this folder."
+    }
+}
+
+test "each menu item that's on does something, and the menu closes" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        for menu in MENUS {
+            send(mut a, .OpenMenu { menu })
+            let groups = menu_groups(a)
+            assert !groups.is_empty()
+            for g in groups { for item in g { assert item.label != "" } }
+        }
+        send(mut a, .OpenMenu { menu: .Edit })
+        send(mut a, .Pick { group: 0, item: 0 })
+        assert a.menu is .Closed
+    }
+}
+
+test "the sliders' places and their numbers go both ways" {
+    for (at, stops) in [(0.0f32, -3.0f64), (0.5f32, 0.0f64), (1.0f32, 3.0f64)] { assert stops_at(at) == stops && place_of_stops(stops) == at }
+    for (at, gamma) in [(0.0f32, 0.2f64), (0.5f32, 1.0f64), (1.0f32, 5.0f64)] { assert gamma_at(at) == gamma && (place_of_gamma(gamma) - at).abs() < 0.001f32 }
+    assert hundredths(-1.35) == "1.35" && hundredths(0.05) == "0.05"
+}
+
+test "settings are read and written, and the user's own lines stay" {
+    let s = Settings.from_text("# mine\n[view]\nsort = \"date\"   # newest\nlanguage = \"fi\"\n\n[window]\nwidth = 99999999\n[other]\nx = 1\n")
+    assert s.sort == .Date && s.language == .Finnish && s.width == 0
+    s.sort = .Size
+    s.width = 1300
+    s.height = 800
+    let text = s.into_text("# mine\n[view]\nsort = \"date\"   # newest\nlanguage = \"fi\"\n\n[other]\nx = 1\n")
+    assert text.contains("# mine\n[view]\nsort = \"size\"   # newest\n") && text.contains("[other]\nx = 1\n")
+    assert Settings.from_text(text) == s && s.into_text(text) == text
+}
+
+// ---- What a review found
+
+test "edits that were saved are gone, also if the user has gone on to another image" {
+    provide { std.tasks.PoolTasks, native.Programs } {
+        let a = viewer()
+        send(mut a, .Turn { right: true })
+        a.busy = true
+        send(mut a, .Step { back: false })
+        assert a.name == "c.gif" && a.edited_count() == 1u64
+        a.take_written("/pics/b.png", "", "")
+        assert a.edited_count() == 0u64 && a.name == "c.gif" && a.is_shown() && a.look_folder
+        send(mut a, .Step { back: true })
+        assert a.edit().is_none() && !a.can_undo() && !a.is_shown()
+        // A failure loses nothing, and a copy for the editor isn't a save.
+        let _ = load(mut a)
+        send(mut a, .ToggleGrey)
+        a.take_written("/pics/b.png", "", "The file can't be written.")
+        assert a.edited_count() == 1u64 && a.notice is .Some(n) && n.bad
+    }
+}
+
+test "an image that replaces another one doesn't get its edits" {
+    provide { std.tasks.PoolTasks, native.Programs } {
+        let a = viewer()
+        send(mut a, .ToggleGrey)
+        send(mut a, .Step { back: false })
+        a.take_written("/pics/b.png", "", "")
+        assert a.edited_count() == 0u64
+    }
+}
+
+test "only the button quits while there are edits, and not before the worker is done" {
+    provide { std.tasks.PoolTasks, native.Programs } {
+        let a = viewer()
+        send(mut a, .ToggleGrey)
+        for _ in 0u64..3 { send(mut a, .Quit) }
+        assert !a.quit && a.dialog is .Quit
+        send(mut a, .CloseDialog)
+        // Saving takes a while, and its edits are no reason to ask then.
+        a.busy = true
+        send(mut a, .Quit)
+        assert !a.quit && a.dialog is .Closed
+        a.take_written("/pics/b.png", "", "")
+        assert a.quit
+        // What went wrong has to be seen.
+        let b = viewer()
+        b.busy = true
+        send(mut b, .Quit)
+        b.take_written("/pics/new.png", "", "The file can't be written.")
+        assert !b.quit && !b.leaving && b.notice is .Some(n) && n.bad
+    }
+}
+
+test "what was read before a file changed isn't taken any more" {
+    provide { std.tasks.PoolTasks, native.Programs } {
+        let a = viewer()
+        let was = a.number
+        a.take_written("/pics/b.png", "", "")
+        assert !a.is_shown()
+        a.take_image("/pics/b.png", was, stack_of(40, 30), 1000, 7)
+        a.take_fault("/pics/b.png", was, Fault { why: "The file can't be read." })
+        assert !a.is_shown() && a.faults.len() == 0u64
+        a.take_image("/pics/b.png", a.number, stack_of(20, 30), 900, 8)
+        assert a.is_shown() && a.edited_size() == (20u64, 30u64)
+        // The same work isn't done twice, but what was asked for since is.
+        let w = Wants {}
+        assert w.set([Want { path: "/pics/b.png", number: 1 }, Want { path: "/pics/c.gif", number: 1 }]) == 2u64
+        assert w.take() is .Some(first) && first.path == "/pics/b.png"
+        assert w.set([Want { path: "/pics/b.png", number: 1 }]) == 0u64 && w.left.is_empty()
+        assert w.set([Want { path: "/pics/b.png", number: 2 }]) == 0u64 && w.left.len() == 1u64
+        assert w.set([Want { path: "x" }, Want { path: "y" }, Want { path: "z" }]) == 2u64
+    }
+}
+
+test "a new list lets go of images whose files have changed" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        a.take_fault("/pics/d.bmp", a.number, Fault { why: "The file can't be read.", size: 1, time: 5 })
+        a.take_list(a.list_number, [file("a.jpg", 4, 41), entry("b.png", 3), entry("c.gif", 2), entry("d.bmp", 1)])
+        assert a.loaded_at("/pics/a.jpg") is .None && a.is_shown() && a.loaded_at("/pics/c.gif") is .Some(_)
+        assert a.faults.len() == 0u64
+    }
+}
+
+/// An entry with a time of its own.
+fn file(name: str, size: u64, time: i64) -> pic.Entry { pic.Entry { name: name.clone(), size, time } }
+
+test "the image that still shows keeps its own edits" {
+    provide { std.tasks.PoolTasks } {
+        let a = viewer()
+        send(mut a, .Turn { right: true })
+        send(mut a, .Ends { last: true })
+        assert a.edit().is_none() && a.on_screen == "/pics/b.png"
+        assert a.edit_of(a.on_screen).turn == (pic.Turn {}).right() && a.edited_size() == (30u64, 40u64)
+    }
+}
+
+test "a file that's there already is only replaced if the user said so" {
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/bloodimg-test-${std.perf.now_ns()}"
+        std.sys.Fs.make_dir_all(dir)?
+        write_file("$dir/a.png", [1u8], false)?
+        let why = try { write_file("$dir/a.png", [2u8], false)?; "" } catch { e => e.why }
+        assert why == "A file with that name is there already." && std.sys.Fs.read("$dir/a.png")? == [1u8]
+        write_file("$dir/a.png", [3u8], true)?
+        assert std.sys.Fs.read("$dir/a.png")? == [3u8]
+        // Copies for the editor never replace each other.
+        assert write_copy("$dir/copies", "a", [4u8])? == "$dir/copies/a-bloodimg.png"
+        assert write_copy("$dir/copies", "a", [5u8])? == "$dir/copies/a-bloodimg-2.png"
+        assert std.sys.Fs.read("$dir/copies/a-bloodimg.png")? == [4u8]
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

@@ -1,0 +1,5 @@
+/// bloodimg: an image viewer. `core` is the engine without a window, `native` is what it needs from the system, and `app` is the window around it.
+Workspace {
+    toolchain: "0.0.30"
+    members: ["core", "native", "app"]
+}

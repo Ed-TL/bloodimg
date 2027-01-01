@@ -1,0 +1,8 @@
+/// `pic`: the viewer's engine. No window, clock or files: bytes in, pixels and bytes out.
+Package {
+    name: "pic"
+    src: "."
+    deps: [Dep { name: "image", source: .Blood, caps: [] }]
+    caps: []
+    test_caps: [.Fs, .Scheduler]
+}

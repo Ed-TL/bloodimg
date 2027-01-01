@@ -1,0 +1,49 @@
+/// Changes to a picture that leave its file alone until it's saved, and their undo.
+namespace pic
+
+/// Everything that was changed: how the picture is turned, its colours, and the size that it's given after that.
+@derive(Copy, Eq, Show)
+pub struct Edit { turn: Turn = Turn {}, colors: Colors = Colors {}, size: Option<(u64, u64)> = .None }
+
+pub fn Edit.is_none(e: Edit) -> bool { e.turn.is_none() && e.colors.is_none() && e.size is .None }
+
+/// The size that a `w` by `h` picture gets.
+pub fn Edit.size_of(e: Edit, w: u64, h: u64) -> (u64, u64) { e.size ?? e.turn.size(w, h) }
+
+/// The same with another turn. A new size turns along.
+pub fn Edit.with_turn(e: Edit, t: Turn) -> Edit {
+    let size = e.size
+    if t.swap != e.turn.swap && size is .Some((w, h)) { size = .Some((h, w)) }
+    Edit { turn: t, colors: e.colors, size }
+}
+
+/// The same with a size for a picture that is `w` by `h` in its file. Its own size is none at all.
+pub fn Edit.with_size(e: Edit, new_w: u64, new_h: u64, w: u64, h: u64) -> Edit {
+    let same = (new_w, new_h) == e.turn.size(w, h)
+    Edit { size: if same || new_w == 0u64 || new_h == 0u64 { .None } else { .Some((std.num.min(new_w, MAX_SIDE), std.num.min(new_h, MAX_SIDE))) }, ..e }
+}
+
+/// The picture with its changes.
+pub fn Picture.edited(move p: Picture, e: Edit) -> Picture needs { std.tasks.Tasks } {
+    let out = p.turned(e.turn)
+    out.recolor(e.colors)
+    if e.size is .Some((w, h)) && out.w > 0u64 && out.h > 0u64 { out.resized(w, h) } else { out }
+}
+
+/// What a picture was changed to, step by step, and the step that it's at. The first one is the file as it is.
+@derive(Eq, Show)
+pub struct History { steps: Vec<Edit> = [Edit {}], at: u64 = 0 }
+
+pub fn History.now(h: History) -> Edit { h.steps[h.at] }
+pub fn History.can_undo(h: History) -> bool { h.at > 0u64 }
+pub fn History.can_redo(h: History) -> bool { h.at + 1u64 < h.steps.len() }
+pub fn History.undo(mut h: History) { if h.can_undo() { h.at -= 1u64 } }
+pub fn History.redo(mut h: History) { if h.can_redo() { h.at += 1u64 } }
+
+/// Makes `e` the next step. What was undone before it is gone.
+pub fn History.push(mut h: History, e: Edit) {
+    if e == h.now() { return }
+    h.steps.truncate(h.at + 1u64)
+    h.steps.push(e)
+    h.at += 1u64
+}

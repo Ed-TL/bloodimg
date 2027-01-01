@@ -1,0 +1,84 @@
+/// The top bar with the menus and the usual edits, and the status bar.
+namespace bloodimg
+
+fn top_bar(mut v: ui.View<Msg>, a: App) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+    v.row("top", ui.Box { style: st, w: .Fill, h: .Fixed { pt: TOP_H - 1.0 }, align: .Center, gap: 12.0 }) { mut v =>
+        v.row("menus", ui.Box { w: .Hug, h: .Hug, gap: MENU_GAP }) { mut v =>
+            menu_button(mut v, a, "File", .File)
+            menu_button(mut v, a, "Edit", .Edit)
+            menu_button(mut v, a, "View", .View)
+            menu_button(mut v, a, "Help", .Help)
+        }
+        line_v(mut v, "line", .Fixed { pt: 20.0 })
+        let shown = a.is_shown()
+        let can = shown && !a.busy
+        v.row("turns", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            icon_button(mut v, a, "left", 30.0, .Turn { right: false }, false, can, Hint { text: a.tr("Rotate left"), keys: "Ctrl+Shift+R" }, Msg.Turn { right: false })
+            icon_button(mut v, a, "right", 30.0, .Turn { right: true }, false, can, Hint { text: a.tr("Rotate right"), keys: "Ctrl+R" }, Msg.Turn { right: true })
+            icon_button(mut v, a, "across", 30.0, .Flip { across: true }, false, can, Hint { text: a.tr("Flip horizontally") }, Msg.Flip { across: true })
+            icon_button(mut v, a, "down", 30.0, .Flip { across: false }, false, can, Hint { text: a.tr("Flip vertically") }, Msg.Flip { across: false })
+            icon_button(mut v, a, "colors", 30.0, .Colors, a.adjusting, shown, Hint { text: a.tr("Brightness and gamma") }, Msg.ToggleAdjust)
+        }
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        v.row("history", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            icon_button(mut v, a, "undo", 30.0, .Undo, false, can && a.can_undo(), Hint { text: a.tr("Undo"), keys: "Ctrl+Z" }, Msg.Undo)
+            icon_button(mut v, a, "redo", 30.0, .Redo, false, can && a.can_redo(), Hint { text: a.tr("Redo"), keys: "Ctrl+Y" }, Msg.Redo)
+        }
+        line_v(mut v, "end", .Fixed { pt: 20.0 })
+        icon_button(mut v, a, "grid", 30.0, .Grid, a.grid, a.folder != "", Hint { text: a.tr("Folder view"), keys: "G" }, Msg.ToggleGrid)
+    }
+    line_h(mut v, "top_line")
+}
+
+fn status_bar(mut v: ui.View<Msg>, a: App) {
+    let t = ink()
+    line_h(mut v, "status_line")
+    let st = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 } })
+    v.row("status", ui.Box { style: st, w: .Fill, h: .Fixed { pt: STATUS_H - 1.0 }, align: .Center, gap: 16.0 }) { mut v =>
+        let quiet = number_style(mut v, 11.5, t.muted, .Left)
+        if a.name != "" {
+            // The rest of the bar needs about this much.
+            let room = std.num.max(a.win_w - 480.0, 120.0f32)
+            v.text("name", cut_text(mut v, a.name, ui.Font.sized(11.5, ui.FACE_REGULAR), room), number_style(mut v, 11.5, t.text, .Left))
+        }
+        if !a.edit().is_none() { v.text("edited", a.tr("Edited"), number_style(mut v, 11.5, t.accent, .Left)) }
+        if a.is_shown() {
+            let (w, h) = a.edited_size()
+            v.text("size", "$w × $h", quiet)
+        }
+        if a.file_size() is .Some(n) { v.text("bytes", a.size_text(n), quiet) }
+        v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+        if a.place_in_list() is .Some(i) { v.text("place", "${i + 1u64} / ${a.files.len()}", quiet) }
+        if a.grid { v.spacer("end", .Fixed { pt: 1.0 }, .Fixed { pt: 1.0 }) } else {
+            let shown = a.is_shown()
+            v.row("zoom", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+                icon_button(mut v, a, "out", 24.0, .Minus, false, shown, Hint { text: a.tr("Zoom out"), keys: "−", below: false }, Msg.Zoom { steps: -1.0 })
+                v.text_box("percent", if shown { a.decimal(percent_text(a.view.to.zoom)) } else { "" }, .Fixed { pt: 48.0 }, .Hug, number_style(mut v, 11.5, t.text, .Center))
+                icon_button(mut v, a, "in", 24.0, .Plus, false, shown, Hint { text: a.tr("Zoom in"), keys: "+", below: false }, Msg.Zoom { steps: 1.0 })
+                icon_button(mut v, a, "fit", 24.0, .Fit, false, shown, Hint { text: a.tr("Fit to window"), keys: "0", below: false }, Msg.Fit)
+            }
+        }
+    }
+}
+
+/// How long the file of the chosen image is.
+fn App.file_size(a: App) -> Option<u64> {
+    if a.chosen() is .Some(e) { return .Some(e.size) }
+    if a.loaded_at(a.path()) is .Some(i) { .Some(a.images[i].size) } else { .None }
+}
+
+fn percent_text(zoom: f64) -> str {
+    let tenths = (zoom * 1000.0).round().to_i64()
+    // Small ones differ in their decimals, and large ones don't need any.
+    if tenths % 10 == 0 || tenths >= 1000 { "${(tenths + 5) / 10} %" } else { "${tenths / 10}.${tenths % 10} %" }
+}
+
+/// The length of a file. The units have names of their own in Finnish.
+fn App.size_text(a: App, bytes: u64) -> str {
+    if bytes < 1000u64 { return a.tr("$bytes B") }
+    let unit = if bytes < 999_950u64 { 1000u64 } else if bytes < 999_950_000u64 { 1_000_000u64 } else { 1_000_000_000u64 }
+    let tenths = (bytes + unit / 20u64) / (unit / 10u64)
+    let (whole, part) = (tenths / 10u64, tenths % 10u64)
+    a.tr(if unit == 1000u64 { "$whole.$part kB" } else if unit == 1_000_000u64 { "$whole.$part MB" } else { "$whole.$part GB" })
+}

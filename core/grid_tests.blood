@@ -1,0 +1,64 @@
+namespace pic
+
+fn grid(w: f64, h: f64, count: u64) -> Grid {
+    let g = Grid {}
+    g.resize(w, h, count, .None)
+    g
+}
+
+test "cells fill the rows" {
+    let g = grid(1000.0, 700.0, 23)
+    assert g.columns() == 5u64 && g.rows() == 5u64 && g.page() == 3u64
+    assert (g.column_w() * 5.0 - (1000.0 - GRID_PAD - GRID_BAR)).abs() < 1.0e-9
+    assert g.most() == 5.0 * CELL_H + 2.0 * GRID_PAD - 700.0
+    assert grid(10.0, 10.0, 3).columns() == 1u64 && grid(1000.0, 700.0, 0).rows() == 0u64 && grid(1000.0, 700.0, 4).most() == 0.0
+}
+
+test "each cell is found under its middle" {
+    let g = grid(1000.0, 700.0, 23)
+    g.scroll_to(150.0)
+    g.at = g.to
+    for i in 0u64..23u64 {
+        let x = GRID_PAD + ((i % 5u64).to_f64() + 0.5) * g.column_w()
+        let y = GRID_PAD + ((i / 5u64).to_f64() + 0.5) * CELL_H - 150.0
+        assert g.cell_at(x, y) == (if y >= 0.0 && y < 700.0 { .Some(i) } else { .None })
+    }
+    assert g.cell_at(995.0, 300.0) is .None && g.cell_at(2.0, 300.0) is .None
+    assert grid(1000.0, 700.0, 3).cell_at(900.0, 100.0) is .None
+}
+
+test "a chosen cell comes into view" {
+    let g = grid(1000.0, 700.0, 200)
+    for i in [199u64, 0u64, 57u64, 120u64, 121u64] {
+        g.reveal(i)
+        let top = GRID_PAD + (i / 5u64).to_f64() * CELL_H
+        assert top >= g.to && top + CELL_H <= g.to + 700.0
+    }
+    g.reveal(199)
+    assert g.to == g.most()
+    g.reveal(0)
+    assert g.to == 0.0
+}
+
+test "the chosen cell stays in view in another size" {
+    let g = grid(1000.0, 700.0, 200)
+    g.reveal(120)
+    g.resize(600.0, 700.0, 200, .Some(120u64))
+    let top = (120u64 / g.columns()).to_f64() * CELL_H + GRID_PAD
+    assert top >= g.at && top + CELL_H <= g.at + 700.0 && !g.moving()
+    g.resize(600.0, 700.0, 4, .Some(120u64))
+    assert g.at == 0.0
+}
+
+test "pictures in view are made first, then those below and above" {
+    let g = grid(1000.0, 700.0, 200)
+    let w = g.wanted()
+    assert w[0] == 0u64 && w.len() == 8u64 * 5u64
+    g.scroll_to(20.0 * CELL_H)
+    g.at = g.to
+    let (first, end) = g.rows_at(g.at)
+    let s = g.wanted()
+    assert s[0] == first * 5u64 && s[(end - first) * 5u64] == end * 5u64 && s[s.len() - 1u64] == first * 5u64 - 1u64
+    for i in 0u64..s.len() { for j in 0u64..i { assert s[i] != s[j] } }
+    assert grid(1000.0, 700.0, 0).wanted().is_empty() && grid(1000.0, 700.0, 7).wanted().len() == 7u64
+}

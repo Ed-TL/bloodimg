@@ -1,0 +1,59 @@
+/// The file dialogs of the system, and its paths.
+namespace native
+
+pub extern service Dialogs {
+    fn ask_file(what: i32, @ptr title: [u16], @ptr kinds: [u16], @ptr folder: [u16], mut path: [u16]) -> i32 = "native_ask_file"
+    /// Takes away a dialog that's open.
+    fn stop() = "native_ask_stop"
+}
+
+pub extern service Paths {
+    fn full_path(@ptr path: [u16], mut full: [u16]) -> i32 = "native_full_path"
+}
+
+/// What a dialog is for.
+@derive(Copy, Eq, Show)
+pub enum Ask { Open, Save }
+
+/// What files of each kind look like that the user can choose from.
+fn Ask.patterns(a: Ask) -> Vec<str> { match a { .Open => ["*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp", "*.*"], .Save => ["*.png", "*.jpg;*.jpeg", "*.bmp"] } }
+
+/// What came of a dialog. Windows waits until the user is done with it. On Linux it's a program of its own, and stays open
+/// while the viewer goes on.
+@derive(Eq, Show)
+pub enum Asked { Chosen { path: str }, Cancelled, Open }
+
+/// The dialog could not be shown.
+@derive(Eq, Show)
+pub struct NoDialog {}
+
+priv const PATH_MAX: u64 = 32768u64
+
+/// Asks for a file. While the dialog is open, asking again gives its answer once there's one. `name` is suggested, and `folder` is shown first unless it's empty.
+/// `kinds` are the names of the kinds of files: images and all files for opening, or else PNG, JPEG and BMP.
+pub fn ask_file(what: Ask, title: str, folder: str, name: str, kinds: [str]) -> Asked needs { Dialogs } fails { NoDialog } {
+    let path = Vec.filled<u16>(PATH_MAX, 0u16)
+    let start = std.sys.utf8_to_utf16_nul(name)
+    for i in 0u64..std.num.min(start.len(), PATH_MAX - 1u64) { path[i] = start[i] }
+    let kind: i32 = match what { .Open => 0, .Save => 1 }
+    let patterns = what.patterns()
+    let filter: Vec<u16> = []
+    for i in 0u64..std.num.min(kinds.len, patterns.len()) { for text in [kinds[i].clone(), patterns[i].clone()] { for c in std.sys.utf8_to_utf16_nul(text) { filter.push(c) } } }
+    filter.push(0u16)
+    let answer = Dialogs.ask_file(kind, std.sys.utf8_to_utf16_nul(title), filter, std.sys.utf8_to_utf16_nul(folder), mut path)
+    if answer < 0 { fail NoDialog {} }
+    if answer == 0 { return .Cancelled }
+    if answer == 2 { return .Open }
+    let n: u64 = 0u64
+    while n < PATH_MAX && path[n] != 0u16 { n += 1u64 }
+    .Chosen { path: try { std.sys.utf16_slice_to_utf8(path[0u64..n])? } catch { _ => fail NoDialog {} } }
+}
+
+/// `path` from its drive or root on, so that it means the same file wherever the program is started. Itself if the system can't
+/// tell.
+pub fn full_path(path: str) -> str needs { Paths } {
+    let full = Vec.filled<u16>(PATH_MAX, 0u16)
+    let n = Paths.full_path(std.sys.utf8_to_utf16_nul(path), mut full)
+    if n <= 0 { return path.clone() }
+    try { std.sys.utf16_slice_to_utf8(full[0u64..n.to_u64()])? } catch { _ => path.clone() }
+}

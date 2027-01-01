@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=bloodimg
+Comment=Image viewer
+Comment[fi]=Kuvankatselin
+Exec=bloodimg %f
+Icon=bloodimg
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;Viewer;
+MimeType=image/png;image/jpeg;image/gif;image/bmp;image/webp;inode/directory;
+StartupWMClass=bloodimg

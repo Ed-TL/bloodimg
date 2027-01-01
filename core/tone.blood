@@ -1,0 +1,89 @@
+/// Light and colours. Files have them as sRGB, where a middle byte is much less than half of the light. Everything here that
+/// mixes colours does it with the amounts of light, or small bright things would fade as the picture gets smaller.
+namespace pic
+
+/// Changes of the colours: how much brighter in stops, the gamma, and whether it's all grey.
+@derive(Copy, Eq, Show)
+pub struct Colors { stops: f64 = 0.0, gamma: f64 = 1.0, grey: bool = false }
+
+pub const MAX_STOPS: f64 = 3.0
+pub const MIN_GAMMA: f64 = 0.2
+pub const MAX_GAMMA: f64 = 5.0
+
+pub fn Colors.is_none(c: Colors) -> bool { c.stops == 0.0 && c.gamma == 1.0 && !c.grey }
+
+/// Light is counted from 0 to this. In the tables it has a quarter of the steps, which still is five for the darkest bytes.
+const FULL: u32 = 65535u32
+priv const STEPS: u64 = 16384
+
+/// Tables from bytes to light and back, with some changes of the colours between them.
+pub struct Tone {
+    colors: Colors
+    /// The light of each byte.
+    light: Vec<u32>
+    /// The byte for each quarter of the light, without the changes.
+    byte: Vec<u8>
+    /// The light that the changes make of each quarter of the light, and the byte for that.
+    changed: Vec<u32>
+    shown: Vec<u8>
+    /// The byte that the changes make of each byte.
+    direct: Vec<u8>
+}
+
+fn to_light(c: f64) -> f64 { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) } }
+fn from_light(l: f64) -> f64 { if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.pow(1.0 / 2.4) - 0.055 } }
+
+priv fn change(c: Colors, l: f64) -> f64 {
+    let bright = std.num.min(l * c.stops.exp2(), 1.0f64)
+    if c.gamma == 1.0 { bright } else { bright.pow(1.0 / c.gamma) }
+}
+
+pub fn Tone.of(c: Colors) -> Tone {
+    let t = Tone { colors: c, light: [], byte: [], changed: [], shown: [], direct: [] }
+    for i in 0u64..256u64 {
+        let l = to_light(i.to_f64() / 255.0)
+        t.light.push((l * FULL.to_f64()).round().to_u32())
+        t.direct.push((from_light(change(c, l)) * 255.0).round().to_u8())
+    }
+    for i in 0u64..STEPS {
+        // The middle of what the step stands for. Only black is in the first one, and a gamma would make grey of the middle there.
+        let l = if i == 0u64 { 0.0f64 } else { std.num.min((i.to_f64() * 4.0 + 1.5) / FULL.to_f64(), 1.0f64) }
+        t.byte.push((from_light(l) * 255.0).round().to_u8())
+        t.changed.push((change(c, l) * FULL.to_f64()).round().to_u32())
+        t.shown.push((from_light(change(c, l)) * 255.0).round().to_u8())
+    }
+    t
+}
+
+/// How bright a colour looks, from its three amounts of light.
+@inline
+@overflow(wrap)
+fn grey_of(r: u32, g: u32, b: u32) -> u32 { (r * 13933u32 + g * 46871u32 + b * 4732u32) >> 16u32 }
+
+/// Changes the colours of a whole picture.
+pub fn Picture.recolor(mut p: Picture, c: Colors) needs { std.tasks.Tasks } {
+    if c.is_none() || p.w == 0u64 { return }
+    let t = Tone.of(c)
+    std.tasks.par_for_chunks_mut(mut p.px, p.w * 4u64 * 32u64) { _part, mut px => recolor_part(t, mut px) }
+}
+
+priv fn recolor_part(t: Tone, mut px: [u8]) {
+    let direct: [u8] = t.direct
+    // Gamma comes before the grey, so both have to be taken from the light.
+    let bytes: Vec<u32> = []
+    if t.colors.grey { for i in 0u64..256u64 { bytes.push((change(t.colors, to_light(i.to_f64() / 255.0)) * FULL.to_f64()).round().to_u32()) } }
+    let i: u64 = 0
+    while i + 4u64 <= px.len {
+        if t.colors.grey {
+            let g = t.byte[(grey_of(bytes[px[i].to_u64()], bytes[px[i + 1u64].to_u64()], bytes[px[i + 2u64].to_u64()]) >> 2u32).to_u64()]
+            px[i] = g
+            px[i + 1u64] = g
+            px[i + 2u64] = g
+        } else {
+            px[i] = direct[px[i].to_u64()]
+            px[i + 1u64] = direct[px[i + 1u64].to_u64()]
+            px[i + 2u64] = direct[px[i + 2u64].to_u64()]
+        }
+        i += 4u64
+    }
+}

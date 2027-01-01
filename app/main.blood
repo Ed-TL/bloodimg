@@ -1,0 +1,302 @@
+/// The program: starts the workers, opens the window, and keeps the pictures, the files and the clock going around the viewer's
+/// state.
+namespace bloodimg
+
+const WIN: ui.app.Main = ui.app.MAIN
+/// How often an open file dialog is asked whether the user is done.
+const ASKING_MS: u64 = 30
+/// How often the window looks for news itself where no bell wakes it.
+const NEWS_MS: u64 = 4
+/// How long the settings wait for more changes before they're written.
+const SETTINGS_NS: u64 = 1_000_000_000u64
+/// How many small pictures the window's memory has at most. The ones that were wanted longest ago go first.
+const MOST_THUMBS: u64 = 900
+/// As many images are loaded at once as are wanted: the one that shows and its neighbours.
+const LOADERS: u64 = 3
+
+fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let (w, h) = (a.settings.width, a.settings.height)
+    let size = if w > 0 && h > 0 { ui.Size { w: w.to_f32(), h: h.to_f32() } } else { ui.Size { w: 1280.0, h: 800.0 } }
+    // Linux desktops know the program, and with that its icon, by the first title.
+    sh.window_with(WIN, if a.now_ns == 0u64 { "bloodimg" } else { a.title() }, ui.app.WindowSpec {
+        kind: .Standard { initial_size: size, min: .Some(ui.Size { w: 560.0, h: 360.0 }) }
+        capacity: 4096u64
+    })
+    sh.on_close(Msg.Quit)
+    if a.bell >= 0i32 { sh.fd(a.bell, Msg.Wake) }
+    if a.view.moving() || (a.grid && a.cells.moving()) { sh.frame() }
+    if a.tip is .Some(t) && !t.open { sh.at("tip", t.since_ns + TIP_DELAY_NS, Msg.TipDue) }
+    if a.now_ns == 0u64 { return }
+    // Before the first tick nothing has a time yet.
+    if a.notice is .Some(n) { sh.at("notice", n.until_ns, Msg.NoticeOver) }
+    if a.unsaved_settings_ns is .Some(t) { sh.at("settings", t + SETTINGS_NS, Msg.Wake) }
+}
+
+fn App.title(a: App) -> str {
+    let mark = if a.edit().is_none() { "" } else { "● " }
+    if a.grid || a.name == "" { if a.folder == "" { "bloodimg" } else { "${pic.base_name(a.folder[0u64..a.folder.len() - 1u64])} – bloodimg" } } else { "$mark${a.name} – bloodimg" }
+}
+
+/// Draws the part of the image that's in view, if it isn't there already, and hands it to the window. It's on the screen with the
+/// next frame. False if there was nothing to draw.
+fn show_image(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+    if a.grid || a.loaded_at(a.on_screen) is .None { return false }
+    let edit = a.edit_of(a.on_screen)
+    let .Some(i) = a.loaded_at(a.on_screen) else { return false }
+    let (w, h) = a.area()
+    let look = Look { serial: a.images[i].serial, colors: edit.colors, place: a.view.place(), w, h, side: (8.0 * a.scale).round().to_u64() }
+    let turned = a.images[i].turn == edit.turn
+    if (look == a.drawn && turned) || w == 0u64 || h == 0u64 { return false }
+    // A frame that still waits for the screen keeps its picture. The change is drawn on the next turn, which mustn't wait for
+    // input.
+    let busy = false
+    let _ = r.with_window(WIN) { mut sh => busy = sh.has_pending_submit() }
+    if busy {
+        r.wake_now()
+        return false
+    }
+    if !turned { a.turn_image(i, edit.turn) }
+    if a.tone_of != edit.colors {
+        a.tone = pic.Tone.of(edit.colors)
+        a.tone_of = edit.colors
+    }
+    let d = a.images[i].stack.draw(look.place, w, h, a.tone, look.side)
+    a.part = Part { x: d.x.to_f64(), y: d.y.to_f64(), w: d.w.to_f64(), h: d.h.to_f64() }
+    if d.w > 0u64 && d.h > 0u64 {
+        let id = a.canvas
+        let _ = r.with_window(WIN) { mut sh =>
+            let now = sh.replace_image(id, d.px, d.w, d.h)
+            if !now.is_none() { id = now }
+        }
+        a.canvas = id
+    }
+    a.drawn = Look { serial: a.images[i].serial, ..look }
+    r.invalidate(WIN)
+    true
+}
+
+/// Turns the pixels of an image in memory.
+fn App.turn_image(mut a: App, i: u64, to: pic.Turn) needs { std.tasks.Tasks } {
+    let l = a.images.remove(i) ?? return
+    a.last_serial += 1u64
+    let (path, w, h, size, time) = (l.path.clone(), l.w, l.h, l.size, l.time)
+    let by = l.turn.change_to(to)
+    a.images.insert(i, Loaded { path, stack: l.stack.turned(by), turn: to, w, h, size, time, serial: a.last_serial }) ?? ()
+}
+
+/// Puts a small picture into the window's memory, in place of the one that the file had before.
+fn show_small(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>, path: str, size: u64, time: i64, p: pic.Picture) needs { ui.WindowHost } {
+    if pic.folder(path) != a.folder { return }
+    let name = pic.base_name(path)
+    let id = if a.thumbs.lookup(name) is .Some(t) { t.image } else { ui.ImageId.none() }
+    let _ = r.with_window(WIN) { mut sh =>
+        if p.w > 0u64 { id = sh.replace_image(id, p.px, p.w, p.h) } else if !id.is_none() {
+            sh.release_image(id)
+            id = ui.ImageId.none()
+        }
+    }
+    a.thumbs.insert(name.clone(), Thumb { image: id, w: p.w.to_f32(), h: p.h.to_f32(), size, time, seen: a.thumb_round })
+    // The file can have changed while it was made.
+    if pic.find_entry(a.files, name) is .Some(i) && (a.files[i].size != size || a.files[i].time != time) { a.wants_thumbs = true }
+}
+
+/// The small pictures that are wanted and not there yet. Ones that nobody wants make room if there are too many, and all of them
+/// if it's another folder.
+fn App.wanted_small(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>, keep: str) -> Vec<Want> needs { ui.WindowHost } {
+    let out: Vec<Want> = []
+    a.thumb_round += 1u64
+    if a.thumbs_of != a.folder {
+        a.thumbs_of = a.folder.clone()
+        a.release_small(mut r, 0)
+    }
+    if !a.grid || !a.listed { return out }
+    for i in a.cells.wanted() {
+        let e = a.files[i].clone()
+        if a.thumbs.lookup(e.name) is .Some(t) {
+            a.thumbs.insert(e.name.clone(), Thumb { seen: a.thumb_round, ..t })
+            if t.size == e.size && t.time == e.time { continue }
+        }
+        out.push(Want { path: "${a.folder}${e.name}", size: e.size, time: e.time, keep: keep.clone() })
+    }
+    a.release_small(mut r, MOST_THUMBS)
+    out
+}
+
+/// Whether the workers have something to tell sooner or later.
+fn App.is_waiting(a: App) -> bool {
+    if a.busy || a.look_folder || (a.folder != "" && !a.listed) { return true }
+    if a.grid { return !a.files.is_empty() && !a.has_small(false) }
+    for path in a.near() { if a.loaded_at(path) is .None && !a.faults.contains(path) { return true } }
+    false
+}
+
+/// Whether every small picture that's wanted is there, or every one that's in view.
+fn App.has_small(a: App, in_view: bool) -> bool {
+    if !a.grid || !a.listed || a.files.is_empty() { return false }
+    let (first, end) = a.cells.rows_at(a.cells.at)
+    for i in a.cells.wanted() {
+        let row = i / a.cells.columns()
+        if (!in_view || (row >= first && row < end)) && a.thumbs.lookup(a.files[i].name) is .None { return false }
+    }
+    true
+}
+
+/// Lets go of the small pictures that were wanted longest ago, until there are `most` of them.
+fn App.release_small(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>, most: u64) needs { ui.WindowHost } {
+    if a.thumbs.len() <= most { return }
+    let all = a.thumbs.entries()
+    all.sort_by { (x: (str, Thumb), y: (str, Thumb)) -> std.Ordering => x.1.seen.cmp(y.1.seen) }
+    for (name, t) in all[0u64..all.len() - most] {
+        if t.seen == a.thumb_round { break }
+        if !t.image.is_none() { let _ = r.with_window(WIN) { mut sh => sh.release_image(t.image) } }
+        let _ = a.thumbs.remove(name)
+    }
+}
+
+/// The folders for the settings and for the small pictures. Windows has one for both.
+fn homes() -> Option<(str, str)> needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let .Some(local) = std.sys.Env.var("LOCALAPPDATA") else { return .None }
+        return .Some(("$local/bloodimg", "$local/bloodimg"))
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let settings = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let cache = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    // Only whole paths count.
+    if !settings.starts_with("/") { settings = "$home/.config" }
+    if !cache.starts_with("/") { cache = "$home/.cache" }
+    if settings.starts_with("/") && cache.starts_with("/") && home != "" { .Some(("$settings/bloodimg", "$cache/bloodimg")) } else { .None }
+}
+
+/// The whole path of what's on the command line, with a slash at the end if it's a folder.
+fn whole_path(given: str) -> str needs { native.Paths, std.sys.Fs } {
+    let path = native.full_path(given)
+    let is_folder = try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind is .Dir } catch { _ => false }
+    if is_folder && !path.ends_with("/") { "$path/" } else { path }
+}
+
+/// Gives the workers what the state wants from them.
+fn App.ask_workers(mut a: App, looks: std.sync.Channel<ListWork>, images: std.sync.Mutex<Wants>, calls: std.sync.Channel<u8>) {
+    if std.mem.replace(mut a.look_folder, false) {
+        a.list_number += 1u64
+        let _ = looks.send(ListWork { folder: a.folder.clone(), order: a.settings.sort, number: a.list_number })
+    }
+    if !std.mem.replace(mut a.wants_images, false) { return }
+    let wants: Vec<Want> = []
+    for path in a.take_wanted() { wants.push(Want { path: path.clone(), number: a.number }) }
+    call(images, calls, move wants)
+}
+
+/// Replaces what's left to do with `wants`, with a call for each of them.
+fn call(left: std.sync.Mutex<Wants>, calls: std.sync.Channel<u8>, move wants: Vec<Want>) {
+    let n = left.with { mut w => w.set(move wants) }
+    for _ in 0u64..n { let _ = calls.send(0u8) }
+}
+
+/// Takes what the workers have for the window. False if there was nothing.
+fn App.hear(mut a: App, mut r: ui.app.Runner<ui.app.Main, Msg>, news: std.sync.Channel<News>, timed: bool) -> bool needs { ui.WindowHost, native.Bell, native.Programs, native.ClipboardCalls, std.sys.Stdio } {
+    native.Bell.hush()
+    let some = false
+    while news.try_recv() is .Ok(n) {
+        some = true
+        match move n {
+            .Image { path, number, stack, size, time, ms } => {
+                if timed { std.sys.Stdio.eprintln("loaded ${pic.base_name(path)}: $ms ms, ${stack.w} x ${stack.h}") }
+                a.take_image(path, number, move stack, size, time)
+            }
+            .Fault { path, number, fault } => a.take_fault(path, number, move fault)
+            .Small { path, size, time, picture } => show_small(mut a, mut r, path, size, time, picture)
+            .List { number, files } => a.take_list(number, move files)
+            .Written { path, open_in, why } => a.take_written(path, open_in, why)
+            .Copied { png, bitmap, why } => a.take_copied(png, bitmap, why)
+            .Deleted { path, end } => a.take_deleted(path, end)
+        }
+    }
+    some
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    let timed = std.sys.Env.var("BLOODIMG_TIMINGS") is .Some(_)
+    provide { ui.WindowHost, native.Dialogs, native.Paths, native.Languages, native.ClipboardCalls, native.Programs, native.Bell, std.os.Libc, std.tasks.PoolTasks } {
+        let a = App { bell: native.Bell.open(), home: std.sys.Env.var("HOME") ?? "" }
+        let home = homes()
+        // Before anything is said.
+        a.system_finnish = native.speaks_finnish()
+        if home is .Some((h, _)) { a.load_settings("$h/settings.toml") } else { a.set_language(.System) }
+        let keep = if home is .Some((_, h)) { "$h/thumbnails/" } else { "" }
+        if keep != "" { let _ = try { std.sys.Fs.make_dir_all(keep)?; true } catch { _ => false } }
+        let temp = "${std.sys.Env.var("TMPDIR") ?? std.sys.Env.var("TEMP") ?? "/tmp"}/bloodimg"
+        if args.len() > 0u64 { a.open(whole_path(args[0])) }
+
+        let images = std.sync.Mutex.new<Wants>(Wants {})
+        let small = std.sync.Mutex.new<Wants>(Wants {})
+        let image_calls = std.sync.Channel.unbounded<u8>()
+        let small_calls = std.sync.Channel.unbounded<u8>()
+        let looks = std.sync.Channel.unbounded<ListWork>()
+        let chores = std.sync.Channel.unbounded<Chore>()
+        let news = std.sync.Channel.unbounded<News>()
+        // One thread is left for the window.
+        let makers = std.num.clamp(std.tasks.Tasks.width(), 3u64, 48u64) - 1u64
+        let all = LOADERS + 2u64 + makers
+        let started = std.sync.Atomic.new<u64>(0u64)
+        scope {
+            let hands = fork { std.tasks.for_n_unordered(all, all) { k =>
+                let _ = started.fetch_add(1u64, .Release)
+                if k < LOADERS { load_images(images, image_calls, news) } else if k == LOADERS { list_folders(looks, news) } else if k == LOADERS + 1u64 { do_chores(chores, news) } else { make_small(small, small_calls, news) }
+            } }
+            // The first image loads while the window opens.
+            a.ask_workers(looks, images, image_calls)
+            let r = ui.app.Runner.open<ui.app.Main, Msg>()
+            let drew = false
+            let told: u64 = 0
+            while r.next(mut a, shell, draw, update) {
+                let was = a.cells.at
+                a.tick(r.now_ns())
+                // The image is drawn when it moves, but the cells only have another place.
+                if a.cells.at != was { r.invalidate(WIN) }
+                if drew && timed { std.sys.Stdio.eprintln("image on screen: ${a.name}") }
+                drew = false
+                // First those in view, and then also the rows around them.
+                if timed && told == 0u64 && a.has_small(true) {
+                    told = 1
+                    std.sys.Stdio.eprintln("folder view on screen")
+                }
+                if timed && told == 1u64 && a.has_small(false) {
+                    told = 2
+                    std.sys.Stdio.eprintln("folder view has ${a.cells.wanted().len()} pictures")
+                }
+                if r.window(WIN) is .Some(w) { a.resize(w.w, w.h, w.scale.to_f64()) }
+                if a.hear(mut r, news, timed) { r.invalidate(WIN) }
+                if a.do_job(chores, temp) { r.invalidate(WIN) }
+                if a.unsaved_settings_ns is .Some(t) && (a.quit || a.now_ns >= t + SETTINGS_NS) { a.save_settings() }
+                a.ask_workers(looks, images, image_calls)
+                if std.mem.replace(mut a.wants_thumbs, false) { call(small, small_calls, a.wanted_small(mut r, keep)) }
+                if std.mem.replace(mut a.quit, false) { r.request_quit() }
+                // A parallel loop can take over work that waits for a thread, and a worker that hasn't started would never let it
+                // go again.
+                if started.load(.Acquire) < all { r.wake_now(); continue }
+                drew = show_image(mut a, mut r)
+                r.set_idle_wait_ms(if a.asking { ASKING_MS } else if a.bell < 0i32 && a.is_waiting() { NEWS_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+            }
+            r.close()
+            // Nobody waits for what isn't started yet.
+            call(images, image_calls, [])
+            call(small, small_calls, [])
+            image_calls.close()
+            small_calls.close()
+            looks.close()
+            chores.close()
+            let _ = hands.join()
+        }
+        image_calls.release()
+        small_calls.release()
+        looks.release()
+        chores.release()
+        news.release()
+        let _ = images.into_inner()
+        let _ = small.into_inner()
+        let _ = started.into_inner()
+    }
+    0u8
+}

@@ -1,0 +1,237 @@
+/// The dialogs, and the card for the colours.
+namespace bloodimg
+
+const CARD_W: f32 = 264.0
+const CARD_PAD: f32 = 16.0
+const CARD_GAP: f32 = 8.0
+
+fn dialog_layer(mut v: ui.View<Msg>, a: App) {
+    match a.dialog {
+        .Closed => ()
+        .Resize { .. } => resize_dialog(mut v, a)
+        .Replace { path } => replace_dialog(mut v, a, path)
+        .Overwrite { path } => ask_dialog(mut v, a, a.tr("Replace this file?"), a.tr("What's in it now would be lost."), pic.base_name(path), a.tr("Replace"))
+        .Delete { path } => {
+            let edited = if a.edits.lookup(path) is .Some(h) { !h.now().is_none() } else { false }
+            ask_dialog(mut v, a, a.tr("Move this file to the trash?"), if edited { a.tr("Its edits haven't been saved and would be lost.") } else { "" }, pic.base_name(path), a.tr("Move"))
+        }
+        .Quit => {
+            let n = a.edited_count()
+            ask_dialog(mut v, a, a.tr("Quit without saving?"), a.tr(if n == 1u64 { "One image has edits that haven't been saved." } else { "$n images have edits that haven't been saved." }), "", a.tr("Quit"))
+        }
+        .Shortcuts => shortcuts_dialog(mut v, a)
+        .About => about_dialog(mut v, a)
+    }
+}
+
+/// A card in the middle of the dimmed window.
+fn dialog_card(mut v: ui.View<Msg>, title: str, width: f32, body: |mut ui.View<Msg>| -> ()) {
+    let t = ink()
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.5)), fade_enter: true, fade_exit: true })
+    v.stack("dialog", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.CloseDialog)
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("card", ui.Box { style: float_style(mut v, 12.0, 20.0, 8.0), w: .Fixed { pt: width }, h: .Hug, gap: 14.0 }) { mut v =>
+                v.describe_dialog()
+                v.text("title", title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, t.text))
+                body(mut v)
+            }
+        }
+    }
+}
+
+fn dialog_button(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, disabled: bool, move msg: Msg) {
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind, size: .Md, disabled }, DARK, move msg)
+}
+
+/// The width field, for giving it the keyboard.
+fn width_id() -> ui.Id { ui.key("window").child("dialog").child("center").child("card").child("size").child("width").child("value") }
+
+/// A question that only its button answers, as something would be gone.
+fn ask_dialog(mut v: ui.View<Msg>, a: App, title: str, why: str, name: str, yes: str) {
+    let t = ink()
+    dialog_card(mut v, title, 380.0) { mut v =>
+        if name != "" { v.text("name", name, text_style(mut v, 13.0, ui.FACE_REGULAR, t.text)) }
+        if why != "" { v.text("why", why, text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted)) }
+        dialog_end(mut v, a, "yes", yes, true, Msg.Agree)
+    }
+}
+
+fn replace_dialog(mut v: ui.View<Msg>, a: App, path: str) {
+    let t = ink()
+    dialog_card(mut v, a.tr("Save the edits into this file?"), 380.0) { mut v =>
+        v.text("name", pic.base_name(path), text_style(mut v, 13.0, ui.FACE_REGULAR, t.text))
+        let small = text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted)
+        v.text("why", a.tr("The image in it now is replaced. What the camera wrote, such as the date, isn't kept."), small)
+        if pic.Kind.of(path) == .Some(.Jpeg) { v.text("quality", a.tr("JPEG is compressed again with quality ${a.settings.jpeg_quality}, which loses a little detail."), small) }
+        dialog_end(mut v, a, "save", a.tr("Save"), true, Msg.Agree)
+    }
+}
+
+fn resize_dialog(mut v: ui.View<Msg>, a: App) {
+    let good = a.size_asked() is .Some(_)
+    let (w, h) = a.turned_size()
+    dialog_card(mut v, a.tr("Resize the image"), 380.0) { mut v =>
+        if good { v.key(.Enter, ui.Mods {}, Msg.Resize) }
+        v.row("size", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            size_field(mut v, "width", a.tr("Width"), a.numbers.first, .First)
+            size_field(mut v, "height", a.tr("Height"), a.numbers.second, .Second)
+        }
+        v.row("presets", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v => for part in [25u64, 50u64, 75u64, 100u64] { preset_button(mut v, "$part %", Msg.Percent { part }) } }
+        ui.kit.checkbox(mut v, "keep", a.tr("Keep the proportions"), if a.keep_sides { .Checked } else { .Unchecked }, Msg.SetKeepSides { on: !a.keep_sides }, DARK)
+        let note = if good { a.tr("The original is $w × $h.") } else { a.tr("Each side has to be 1 to ${pic.MAX_SIDE}, and all of it at most ${pic.MAX_PIXELS / 1_000_000u64} million pixels.") }
+        v.text("note", note, text_style(mut v, 12.0, ui.FACE_REGULAR, if good { ink().muted } else { ui.Color.from_rgb(0xfb9890u32, 1.0) }))
+        dialog_end(mut v, a, "resize", a.tr("Resize"), good, Msg.Resize)
+    }
+}
+
+fn preset_button(mut v: ui.View<Msg>, label: str, move msg: Msg) {
+    let t = ink()
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
+        color: .Some(t.muted), hover_color: .Some(t.text)
+        bg: .Some(raised_ink()), hover_bg: .Some(edge_ink()), pressed_bg: .Some(edge_ink()), radius: 6.0
+    })
+    v.button_box(label, label, .Fill, .Fixed { pt: 26.0 }, st, move msg)
+}
+
+/// Cancel, and the button that does what the dialog is for.
+fn dialog_end(mut v: ui.View<Msg>, a: App, key: str, label: str, ready: bool, move msg: Msg) {
+    v.row("buttons", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+        dialog_button(mut v, "cancel", a.tr("Cancel"), .Secondary, false, Msg.CloseDialog)
+        dialog_button(mut v, key, label, .Primary, !ready, msg.clone())
+    }
+}
+
+fn size_field(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, part: NumberPart) {
+    let t = ink()
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.text("label", label, text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+        v.text_field("value", label, f, ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: field_style(mut v, "value", 13.0, true) }) { move change => Msg.EditNumber { part, change } }
+    }
+}
+
+fn field_style(mut v: ui.View<Msg>, key: str, pt: f32, good: bool) -> ui.StyleId {
+    let t = ink()
+    v.style(ui.Style {
+        font: ui.Font { tabular_digits: true, ..ui.Font.sized(pt, ui.FACE_REGULAR) }
+        color: .Some(t.text)
+        bg: .Some(t.bg)
+        border_w: 1.0
+        border: .Some(if good { edge_ink() } else { t.accent })
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 4.0)
+        focus_for: v.scope_id().child(key)
+    })
+}
+
+/// What each key does, in an image and in the folder view.
+const KEYS: [(str, str); 18] = [
+    ("← →", "Previous and next image, also with the wheel"),
+    ("Home End", "First and last image"),
+    ("+ −", "Zoom in and out, also with Ctrl and the wheel"),
+    ("0  1", "Fit to window, actual size"),
+    ("G Esc", "Folder view"),
+    ("F", "Full screen"),
+    ("Ctrl+R", "Rotate right, and left with Shift"),
+    ("Ctrl+Z Ctrl+Y", "Undo and redo"),
+    ("Ctrl+S", "Save, and save as with Shift"),
+    ("Ctrl+C", "Copy image"),
+    ("Del", "Move to the trash"),
+    ("Ctrl+O", "Open an image"),
+    ("Ctrl+Q", "Quit"),
+    ("F1", "These shortcuts"),
+    ("", "Folder view"),
+    ("← → ↑ ↓", "Choose another image"),
+    ("PgUp PgDn", "A screen up or down"),
+    ("Enter", "Open the chosen image"),
+]
+
+fn shortcuts_dialog(mut v: ui.View<Msg>, a: App) {
+    let t = ink()
+    dialog_card(mut v, a.tr("Keyboard shortcuts"), 420.0) { mut v =>
+        v.key(.Enter, ui.Mods {}, Msg.CloseDialog)
+        v.col("keys", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+            for i in 0u64..KEYS.len {
+                let (keys, what) = KEYS[i]
+                v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                    if keys != "" { v.text_box("key", keys, .Fixed { pt: 110.0 }, .Hug, text_style(mut v, 12.5, ui.FACE_MEDIUM, t.text)) }
+                    v.text("what", a.tr(what), if keys == "" { text_style(mut v, 12.5, ui.FACE_SEMIBOLD, t.text) } else { text_style(mut v, 12.5, ui.FACE_REGULAR, t.muted) })
+                }
+            }
+        }
+        close_end(mut v, a)
+    }
+}
+
+const VERSION: str = "0.1.0"
+
+fn about_dialog(mut v: ui.View<Msg>, a: App) {
+    let t = ink()
+    dialog_card(mut v, "bloodimg", 400.0) { mut v =>
+        v.key(.Enter, ui.Mods {}, Msg.CloseDialog)
+        let small = text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted)
+        v.text("version", "${a.tr("Version")} $VERSION", text_style(mut v, 13.0, ui.FACE_REGULAR, t.text))
+        v.text("what", a.tr("A fast and simple image viewer, which is vkimg written in Blood."), small)
+        if a.settings_path != "" { v.text("settings", "${a.tr("Settings")}: ${a.settings_path}", small) }
+        close_end(mut v, a)
+    }
+}
+
+fn close_end(mut v: ui.View<Msg>, a: App) {
+    v.row("buttons", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => dialog_button(mut v, "close", a.tr("Close"), .Primary, false, Msg.CloseDialog) }
+}
+
+// ---- The colours
+
+/// The sliders go in steps: a twentieth of a stop, and a hundredth of the way through the gammas, which double evenly.
+const STOP_STEPS: f64 = 120.0
+const GAMMA_STEPS: f64 = 100.0
+
+fn stops_at(place: f32) -> f64 { ((place.to_f64() * STOP_STEPS).round() / STOP_STEPS * 2.0 - 1.0) * pic.MAX_STOPS }
+fn place_of_stops(stops: f64) -> f32 { ((stops / pic.MAX_STOPS + 1.0) * 0.5).to_f32() }
+
+/// The gammas go evenly from one end to the other by their logarithms, so 1 is in the middle.
+fn gamma_at(place: f32) -> f64 {
+    let steps = (place.to_f64() * GAMMA_STEPS).round()
+    if steps == GAMMA_STEPS * 0.5 { return 1.0 }
+    std.num.clamp((pic.MIN_GAMMA * (pic.MAX_GAMMA / pic.MIN_GAMMA).pow(steps / GAMMA_STEPS) * 100.0).round() / 100.0, pic.MIN_GAMMA, pic.MAX_GAMMA)
+}
+fn place_of_gamma(gamma: f64) -> f32 { ((gamma / pic.MIN_GAMMA).log2() / (pic.MAX_GAMMA / pic.MIN_GAMMA).log2()).to_f32() }
+
+/// `n` with two decimals.
+fn hundredths(n: f64) -> str {
+    let k = (n.abs() * 100.0).round().to_u64()
+    "${k / 100u64}.${k / 10u64 % 10u64}${k % 10u64}"
+}
+
+/// A card at the side that stays open. The image shows what the sliders do.
+fn colors_layer(mut v: ui.View<Msg>, a: App) {
+    if !a.adjusting || a.grid { return }
+    let t = ink()
+    let c = a.edit().colors
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, top: TOP_H + CARD_GAP, right: CARD_GAP, bottom: 0.0 } })
+    v.col("side", ui.Box { style: place, w: .Fill, h: .Fill, align: .End }) { mut v =>
+        v.col("colors", ui.Box { style: float_style(mut v, 12.0, CARD_PAD, 8.0), w: .Fixed { pt: CARD_W }, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.text_box("title", a.tr("Brightness and gamma"), .Fill, .Hug, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, t.text))
+                icon_button(mut v, a, "close", 24.0, .Close, false, true, Hint { text: a.tr("Close") }, Msg.ToggleAdjust)
+            }
+            let sign = if c.stops > 0.0 { "+" } else if c.stops < 0.0 { "−" } else { "" }
+            color_row(mut v, "stops", a.tr("Brightness"), "$sign${a.decimal(hundredths(c.stops))} EV", place_of_stops(c.stops), 1.0 / STOP_STEPS.to_f32()) { at, done => Msg.Slide { gamma: false, value: stops_at(at), done } }
+            color_row(mut v, "gamma", a.tr("Gamma"), a.decimal(hundredths(c.gamma)), place_of_gamma(c.gamma), 1.0 / GAMMA_STEPS.to_f32()) { at, done => Msg.Slide { gamma: true, value: gamma_at(at), done } }
+            v.row("end", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => dialog_button(mut v, "reset", a.tr("Reset"), .Secondary, c.stops == 0.0 && c.gamma == 1.0, Msg.ResetColors) }
+        }
+    }
+}
+
+fn color_row(mut v: ui.View<Msg>, key: str, label: str, value: str, at: f32, step: f32, send: |f32, bool| -> Msg) {
+    let t = ink()
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.text_box("label", label, .Fill, .Hug, text_style(mut v, 12.5, ui.FACE_REGULAR, t.text))
+            v.text("value", value, number_style(mut v, 12.5, t.muted, .Right))
+        }
+        slider(mut v, "slider", label, at, 0.5, step, CARD_W - 2.0 * CARD_PAD, send)
+    }
+}

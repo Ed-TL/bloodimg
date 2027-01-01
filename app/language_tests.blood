@@ -1,0 +1,147 @@
+/// The Finnish texts cover everything that the window says.
+namespace bloodimg
+
+/// The lines of the table: the English text, and the Finnish one.
+fn finnish_pairs() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in FINNISH.lines() {
+        if line.trim() == "" || line.starts_with("#") { continue }
+        let parts = line.split(" | ")
+        assert parts.len() == 2u64
+        out.push((parts[0].clone(), parts[1].clone()))
+    }
+    out
+}
+
+fn has_digit(text: str) -> bool {
+    for i in 0u64..text.len() { if text.byte(i) >= 48u8 && text.byte(i) <= 57u8 { return true } }
+    false
+}
+
+test "each text has one translation with the same numbers and names in it" {
+    let seen: std.Map<str, bool> = std.Map.new<str, bool>()
+    let pairs = finnish_pairs()
+    assert pairs.len() > 100u64
+    for (en, fi) in pairs {
+        assert fi.trim() == fi && en.trim() == en && fi != ""
+        assert en.split("{}").len() == fi.split("{}").len()
+        // Numbers are found as `{}`.
+        assert !has_digit(en) && !has_digit(fi)
+        // Both are sentences, or neither is.
+        assert en.ends_with(".") == fi.ends_with(".") && en.ends_with("…") == fi.ends_with("…") && en.ends_with("?") == fi.ends_with("?")
+        assert !seen.contains(en)
+        seen.insert(en.clone(), true)
+    }
+}
+
+/// Reads a string literal that starts after the quote at `at`, and gives where it ends. What's put into it becomes `{}`, and the
+/// literals in there are read too.
+fn read_literal(code: str, at: u64, mut out: Vec<str>) -> u64 {
+    let text: Vec<u8> = []
+    let i = at + 1u64
+    while i < code.len() && code.byte(i) != 34u8 {
+        let c = code.byte(i)
+        if c == 92u8 {
+            text.push(if code.byte(i + 1u64) == 110u8 { 10u8 } else { code.byte(i + 1u64) })
+            i += 2u64
+        } else if c == 36u8 && code.byte(i + 1u64) == 36u8 {
+            text.push(c)
+            i += 2u64
+        } else if c == 36u8 {
+            text.push(123u8)
+            text.push(125u8)
+            i += 1u64
+            if code.byte(i) == 123u8 {
+                let deep: u64 = 0
+                while true {
+                    let k = code.byte(i)
+                    if k == 34u8 { i = read_literal(code, i, mut out) } else {
+                        if k == 123u8 { deep += 1u64 }
+                        if k == 125u8 { deep -= 1u64 }
+                        i += 1u64
+                    }
+                    if deep == 0u64 { break }
+                }
+            } else { while is_word(code.byte(i)) { i += 1u64 } }
+        } else {
+            text.push(c)
+            i += 1u64
+        }
+    }
+    out.push(std.text.from_utf8_lossy(text))
+    i + 1u64
+}
+
+fn is_word(c: u8) -> bool { (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 95u8 }
+
+/// All string literals in a source file, with its comments left out.
+fn literals_in(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in code.lines() {
+        let i: u64 = 0
+        while i < line.len() {
+            if line.byte(i) == 47u8 && i + 1u64 < line.len() && line.byte(i + 1u64) == 47u8 { break }
+            if line.byte(i) == 34u8 { i = read_literal(line, i, mut out) } else { i += 1u64 }
+        }
+    }
+    out
+}
+
+test "literals are found in code, also those inside others" {
+    let code = "say(\"Has $$n of $${if one { \"a \\\"b\\\"\" } else { x.y() }}.\", 'c') // not \"this\"\nf(\"\", \"Two\")"
+    assert literals_in(code) == ["a \"b\"", "Has {} of {}.", "", "Two"]
+}
+
+/// Whether a literal is something that the window could say, by the looks of it.
+fn looks_like_text(s: str) -> bool {
+    if s.len() < 2u64 || s.contains("\n") { return false }
+    let first = s.byte(0u64)
+    let second = s.byte(1u64)
+    first >= 65u8 && first <= 90u8 && ((second >= 97u8 && second <= 122u8) || second == 32u8)
+}
+
+test "every text in the code has a Finnish one, and there are no others" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let words = Words.finnish()
+        let found: std.Map<str, bool> = std.Map.new<str, bool>()
+        // Keys, the names of the languages, and what camera data starts with.
+        let kept: Vec<str> = ["Del", "English", "Suomi", "Exif{}", "End", "Home", "Home End", "Enter", "PgUp PgDn", "G Esc"]
+        let missing: Vec<str> = []
+        let files: u64 = 0
+        for dir in ["app", "core"] {
+            for e in std.sys.Fs.list(dir)? {
+                if !e.name.ends_with(".blood") || e.name.ends_with("_tests.blood") || e.name == "finnish.blood" { continue }
+                files += 1u64
+                for literal in literals_in(std.sys.Fs.read_text("$dir/${e.name}")?) {
+                    let text = without_numbers(literal).0
+                    found.insert(text.clone(), true)
+                    if looks_like_text(text) && !text.starts_with("Ctrl+") && !text.starts_with("Shift+") && !kept.contains(text) && !words.texts.contains(text) { missing.push("${e.name}: $text") }
+                }
+            }
+        }
+        assert files > 15u64
+        if !missing.is_empty() { std.test.fail_msg("without a Finnish text: $missing") }
+        let unused: Vec<str> = []
+        for (en, _) in finnish_pairs() { if !found.contains(en) { unused.push(en.clone()) } }
+        if !unused.is_empty() { std.test.fail_msg("not in the code: $unused") }
+    }
+}
+
+test "numbers and names go into the Finnish texts" {
+    let w = Words.finnish()
+    assert w.tr("Save") == "Tallenna" && w.tr("3 images have edits that haven't been saved.") == "3 kuvan muokkauksia ei ole tallennettu."
+    assert w.tr("2.4 MB") == "2,4 Mt" && w.tr("") == ""
+    // What isn't there stays, and a name can have anything in it.
+    assert w.tr("cat 5") == "cat 5" && w.fill("Saved {}", ["{} 1.png"]) == "Tallennettu: {} 1.png"
+}
+
+test "the user's choice or else the system decides the language" {
+    for (choice, system, finnish) in [(Language.System, true, true), (Language.System, false, false), (Language.English, true, false), (Language.Finnish, false, true)] {
+        let a = App {}
+        a.system_finnish = system
+        a.set_language(choice)
+        assert a.is_finnish() == finnish && a.tr("Save") == (if finnish { "Tallenna" } else { "Save" })
+        assert a.size_text(2_449_000u64) == (if finnish { "2,4 Mt" } else { "2.4 MB" }) && a.size_text(999u64) == (if finnish { "999 t" } else { "999 B" })
+        assert a.size_text(999_950u64) == (if finnish { "1,0 Mt" } else { "1.0 MB" })
+    }
+}
