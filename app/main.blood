@@ -172,7 +172,9 @@ fn homes() -> Option<(str, str)> needs { std.sys.Env } {
 fn whole_path(given: str) -> str needs { native.Paths, std.sys.Fs } {
     let path = native.full_path(given)
     let is_folder = try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind is .Dir } catch { _ => false }
-    if is_folder && !path.ends_with("/") { "$path/" } else { path }
+    // The file dialogs of Windows don't start in a folder that has the other slash in its path.
+    let slash = if std.os.target() is .Windows { "\\" } else { "/" }
+    if is_folder && !path.ends_with("/") && !path.ends_with(slash) { "$path$slash" } else { path }
 }
 
 /// Gives the workers what the state wants from them.
