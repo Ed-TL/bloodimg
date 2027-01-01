@@ -172,7 +172,7 @@ fn about_dialog(mut v: ui.View<Msg>, a: App) {
         v.key(.Enter, ui.Mods {}, Msg.CloseDialog)
         let small = text_style(mut v, 13.0, ui.FACE_REGULAR, t.muted)
         v.text("version", "${a.tr("Version")} $VERSION", text_style(mut v, 13.0, ui.FACE_REGULAR, t.text))
-        v.text("what", a.tr("A fast and simple image viewer, which is vkimg written in Blood."), small)
+        v.text("what", a.tr("A fast and simple image viewer, written in Blood."), small)
         if a.settings_path != "" { v.text("settings", "${a.tr("Settings")}: ${a.settings_path}", small) }
         close_end(mut v, a)
     }

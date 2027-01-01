@@ -1,7 +1,6 @@
 # bloodimg on Linux
 
-bloodimg is the image viewer vkimg written in Blood, with the looks and the menus of bloodpix. It's made and tested on PikaOS
-(Debian) with the Zoolander desktop on Wayland, last on 1 January 2027 with Blood 0.0.30.
+Made and tested on PikaOS (Debian) with the Zoolander desktop on Wayland, last on 1 January 2027 with Blood 0.0.30.
 
 ## Building
 
@@ -33,9 +32,9 @@ wgpu-native goes into the program, so `build/bloodimg` runs without it. It needs
 
 `BLOODIMG_TIMINGS=1` prints when images are loaded and on the screen.
 
-## What's different from vkimg
+## Limits
 
-- GIF (its first frame) and WebP open too. Saving them makes another file, as PNG, JPEG or BMP.
+- Only the first frame of a GIF shows. GIF and WebP images are saved as another file, in PNG, JPEG or BMP.
 - An image can have at most 67 million pixels, which is the limit of the `image` package.
 - `ui` in Blood 0.0.30 has no way to drop files on the window on Linux.
 - PNG files have no setting for how tightly they're packed.

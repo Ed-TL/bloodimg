@@ -83,7 +83,7 @@ One image has edits that haven't been saved. | Yhden kuvan muokkauksia ei ole ta
 {} images have edits that haven't been saved. | {} kuvan muokkauksia ei ole tallennettu.
 Version | Versio
 Settings | Asetukset
-A fast and simple image viewer, which is vkimg written in Blood. | Nopea ja pelkistetty kuvankatselin: vkimg kirjoitettuna Bloodilla.
+A fast and simple image viewer, written in Blood. | Nopea ja pelkistetty kuvankatselin, kirjoitettu Bloodilla.
 # What the keys do
 Previous and next image, also with the wheel | Edellinen ja seuraava kuva, myös rullalla
 First and last image | Ensimmäinen ja viimeinen kuva
