@@ -1,4 +1,4 @@
-/// The settings, in a file like vkimg's that people can edit too. What's in it besides these stays as it is.
+/// The settings, in a file that people can edit too. What's in it besides these stays as it is.
 namespace bloodimg
 
 @derive(Eq, Show)

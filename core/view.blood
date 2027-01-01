@@ -1,4 +1,4 @@
-/// Where the picture sits in the area for it: zoom, pan, and the easing between two views. The same zooms and edges as vkimg's.
+/// Where the picture sits in the area for it: zoom, pan, and the easing between two views.
 namespace pic
 
 pub const MAX_ZOOM: f64 = 32.0
