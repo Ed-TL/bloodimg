@@ -31,6 +31,9 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 install -Dm 755 -t "$HOME/.local/bin" build/bloodimg
 install -Dm 644 linux/bloodimg.png "$data/icons/hicolor/256x256/apps/bloodimg.png"
 mkdir -p "$data/applications"
-sed "s|^Exec=bloodimg|Exec=\"$HOME/.local/bin/bloodimg\"|" linux/bloodimg.desktop > "$data/applications/bloodimg.desktop"
+# xdg-open doesn't find a program whose path is in quotes, so they're there only if the path needs them.
+program=$HOME/.local/bin/bloodimg
+case $program in *[!A-Za-z0-9_./-]*) program="\"$program\"" ;; esac
+sed "s|^Exec=bloodimg|Exec=$program|" linux/bloodimg.desktop > "$data/applications/bloodimg.desktop"
 command -v update-desktop-database > /dev/null && update-desktop-database "$data/applications"
 echo "Installed into $HOME/.local"
